@@ -1,0 +1,112 @@
+# Scavenger（文件清道夫）— v0.6.3
+
+Windows 下的本地文件清理与整理工具，纯 Python 标准库实现，零第三方依赖。
+
+它同时完成两件事：
+1. **筛选候选垃圾与可疑程序**：识别五类常见冗余项（安装包残留、乱码文件/文件夹、临时文件、空文件/空文件夹、重复文件夹）以及无法确定性质的独立 `.exe`（`uncertain_exe`），在确认窗口中勾选后移入 **Windows 回收站**。
+2. **整理散落或放错位置的文件**：把桌面/下载顶层散落文件、放错分类文件夹的文件按扩展名归类到 `待整理_YYYY-MM-DD/<家>/`，并记录操作日志以支持 `undo` 一键移回原位。
+
+---
+
+## 安全原则
+
+- **动手前必须确认**：所有删除与移动操作均先弹出三标签页窗口列出明细，点击“确认执行”后才执行；取消或直接关闭窗口不会改动任何文件。
+- **保守的默认勾选策略**：默认仅勾选「临时文件」「空文件/空文件夹」与「整理移动」；「安装包残留」「不确定程序」「乱码文件/文件夹」「重复文件夹」默认全部不勾选。
+- **高危页二次确认与重复保护**：「高危待确认」标签页包含乱码、重复文件夹与不确定程序，**默认全不勾选且不提供“全选”按钮**；勾选任何高危项执行前都会弹出二次确认框；每组重复文件夹在弹窗前端与执行后端均强制至少保留 1 份，禁止全部删除。
+- **系统目录与关键文件硬保护**：拒绝扫描盘符根目录、`C:\Windows`、用户主目录本身；扫描阶段跳过 `rules.json` 中的系统/开发/聊天白名单目录及关键系统文件；执行阶段内置 `HARD_PROTECTED_FILES`（如 `pagefile.sys`、`hiberfil.sys`、`swapfile.sys`、`bootTel.dat`、`DumpStack.log.tmp`、`bootmgr`、`bootnxt`）硬护栏，绝不删除或移动。
+- **可还原、不覆盖、不自动静默删除**：删除一律调用 Windows 原生 `SHFileOperationW`（`FO_DELETE` + `FOF_ALLOWUNDO`）移入系统回收站，绝不调用永久删除接口；整理移动遇重名自动改名为 `文件名 (1).ext`，绝不覆盖已有文件；便携/绿色软件及独立软件目录内的卸载程序直接跳过保护，`.exe` 绝不进入默认勾选的整理列表；工具完全离线运行，无联网行为。
+
+---
+
+## 分类说明
+
+| 类别标识 | 显示名称 | 判定规则 | 弹窗页 | 默认勾选 | 执行动作 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `temp_files` | 临时文件 | `.tmp`、`.log`、`.cache`、`.bak`、`.dmp` 或 `~$` 开头文件 | 清理 | 是 | 移入回收站 |
+| `empty_items` | 空文件/空文件夹 | 0 字节文件（豁免 `__init__.py`、`.gitkeep`、`.keep`、`py.typed`）与叶子空文件夹 | 清理 | 是 | 移入回收站 |
+| `installer_leftovers` | 安装包残留 | `.msi` 文件；或无配套文件且文件名含安装关键词（不含卸载词）的 `.exe` | 清理 | 否 | 移入回收站 |
+| `uncertain_exe` | 不确定程序 | 无安装关键词的单独 `.exe`、下载/桌面孤立卸载器、或含安装词但同目录有配套文件的冲突 `.exe` | 高危待确认 | 否（无全选 + 二次确认） | 移入回收站 |
+| `garbled_files` | 乱码文件 | 文件名或文件夹名含 `\ufffd`、`锟斤拷`、`烫烫烫`、`屯屯屯` 等异常字符 | 高危待确认 | 否（无全选 + 二次确认） | 移入回收站 |
+| `duplicate_folders` | 重复文件夹 | 同名且内部文件清单（文件名+大小+子目录结构 MD5）一致的文件夹 | 高危待确认 | 否（无全选 + 至少留 1 份） | 移入回收站 |
+| `organize` | 整理移动 | 未命中垃圾且非 `.lnk`/`.url`/`.exe` 的顶层散落文件、放错分类文件夹文件、顶层未归类扩展名 | 整理 | 是 | 移至 `待整理_YYYY-MM-DD/<家>/` |
+| — | 便携/绿色软件（跳过保护） | 位于独立软件子文件夹且同目录有配套文件（`.dll`/配置/数据等）或非空资源子目录的 `.exe`（含同目录下卸载器） | 不入清单 | — | 跳过，不清理也不整理 |
+
+---
+
+## 运行要求
+
+- **操作系统**：Windows（回收站功能依赖 Windows 原生 `shell32.SHFileOperationW`）
+- **Python 版本**：Python 3.10 及以上（需包含标准库 `tkinter`，官方 Windows Python 安装包默认自带）
+- **第三方依赖**：无（纯标准库实现，无需 `pip install`）
+
+---
+
+## 使用方法
+
+在项目根目录下运行以下命令（不带 `--roots` 时默认扫描当前用户的 `Desktop` 和 `Downloads`）：
+
+```bash
+# 1. 只扫描（不弹窗、不删除、不移动任何文件）
+python src/cleaner.py scan
+python src/cleaner.py scan --roots D:\SomeFolder --report scan_report.json
+
+# 2. 演练模式（打印默认计划，不弹窗、不写日志、不动文件）
+python src/cleaner.py clean --dry-run
+
+# 3. 正式清理与整理（弹出确认窗口，点“确认执行”才动手）
+python src/cleaner.py clean
+python src/cleaner.py clean --roots D:\SomeFolder
+
+# 4. 撤销整理（按操作日志把整理移动的文件移回原位；默认取 logs/ 最新日志）
+python src/cleaner.py undo --dry-run
+python src/cleaner.py undo
+```
+
+> 说明：`undo` 负责把整理移动的文件还原到原路径；已移入 Windows 回收站的文件可在系统桌面“回收站”中右键还原。
+
+### 运行本地测试
+
+全部测试用例均在临时目录中运行，不会接触用户真实文件或系统回收站：
+
+```bash
+python tests/test_scan.py
+python tests/test_actions.py
+```
+
+---
+
+## 规则外置说明（`rules.json`）
+
+项目的判定规则与源码分离，全部集中在根目录的 [rules.json](rules.json) 中，新增或调整规则通常无需修改 Python 代码：
+
+- `categories`：配置五类垃圾及 `uncertain_exe` 的判定参数（扩展名、安装/卸载关键词、乱码标记、`downloads/下载` 与 `desktop/桌面` 目录名、便携软件配套扩展名 `companion_extensions` 与资源子目录名 `companion_dir_names`、空文件豁免名单等）。
+- `homes`：按扩展名划分 7 个整理去向（`图片`、`文档`、`安装包`、`压缩包`、`视频`、`音频`、`代码脚本`；注意 `.exe` 不在其中）。
+- `organize`：控制整理目录命名模板、忽略整理扩展名（`.lnk`、`.url`、`.exe`）及顶层散落收集策略。
+- `whitelist`：控制扫描跳过的系统目录、代码缓存目录、聊天软件目录及关键系统文件名。
+
+---
+
+## 项目结构
+
+```text
+scavenger/
+├── LICENSE             # MIT 开源协议
+├── README.md           # 项目说明文档
+├── CHANGELOG.md        # 版本更新记录
+├── PLAN.md             # 立项与规划笔记
+├── rules.json          # 外置分类、整理与白名单规则
+├── .gitignore          # Git 忽略配置
+├── src/
+│   ├── cleaner.py      # 命令行入口（scan / clean / undo）与扫描逻辑
+│   ├── actions.py      # 计划构建、护栏校验、Windows 回收站、安全移动与 undo
+│   └── confirm_ui.py   # tkinter 三标签页确认弹窗与高危二次确认
+└── tests/
+    ├── test_scan.py    # 扫描分类、便携软件与系统文件保护测试
+    └── test_actions.py # 优先级、重复组护栏、防覆盖移动与 undo 测试
+```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

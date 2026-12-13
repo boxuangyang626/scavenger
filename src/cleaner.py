@@ -1,0 +1,565 @@
+"""Scavenger（文件清道夫）— v0.6.3
+
+支持三种子命令：
+  * scan  ：只扫描，不删除、不移动，列出五类候选 + 整理建议。
+  * clean ：扫描后弹出确认清单窗口，确认后再把选中垃圾移入 Windows 回收站、
+            把选中整理项移到 待整理_YYYY-MM-DD/<家>/，并写操作日志。
+            加 --dry-run 可只演练不真动。
+  * undo  ：按操作日志把“整理移动”的文件一键移回原位。
+
+用法：
+    python src/cleaner.py scan [--roots <桌面> <下载>] [--report report.json]
+    python src/cleaner.py clean [--roots <桌面> <下载>] [--dry-run]
+    python src/cleaner.py undo [logs/run_YYYY-MM-DD_HHMMSS.json] [--dry-run]
+
+安全护栏：
+  * 拒绝扫描系统盘根目录、C:\\Windows、用户主目录本身。
+  * 白名单目录与系统关键文件（rules.json）一律跳过。
+  * 删除一律进 Windows 回收站（SHFileOperationW），绝不永久删除。
+  * 乱码与重复文件夹默认不勾选，每组重复文件夹强制至少保留 1 份，勾选高危项需二次确认。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from datetime import date, datetime
+from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parent
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from actions import VERSION, build_plan, execute_plan, undo_log
+
+HERE = SRC_DIR.parent
+RULES_PATH = HERE / "rules.json"
+DEFAULT_LOG_DIR = HERE / "logs"
+
+
+def load_rules(path: Path = RULES_PATH) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def default_roots() -> list[Path]:
+    home = Path.home()
+    return [home / "Desktop", home / "Downloads"]
+
+
+# 拒绝扫描的危险根目录：系统盘根目录、Windows 目录、用户主目录本身。
+FORBIDDEN_ROOTS = {
+    Path("C:/"),
+    Path("C:/Windows"),
+    Path("/"),
+    Path.home(),
+}
+
+
+def is_forbidden(root: Path) -> bool:
+    try:
+        resolved = root.resolve()
+    except OSError:
+        return True
+    if resolved in FORBIDDEN_ROOTS:
+        return True
+    return resolved == Path("C:/Windows").resolve() if os.name == "nt" else False
+
+
+def is_garbled(name: str, markers: list[str]) -> bool:
+    """文件名含无法正常显示的字符（替换符、常见乱码串）。"""
+    if "\ufffd" in name:
+        return True
+    return any(m and m in name for m in markers)
+
+
+def has_companion_files(
+    dirpath: Path,
+    exe_name: str,
+    inst_rule: dict,
+    whitelist_dirs: set[str],
+    whitelist_files: set[str],
+) -> bool:
+    """检查独立软件目录下是否存在配套文件（dll/配置/数据）或非空资源子目录。"""
+    companion_exts = {e.lower() for e in inst_rule.get("companion_extensions", [])}
+    companion_dirs = {d.lower() for d in inst_rule.get("companion_dir_names", [])}
+    exe_lower = exe_name.lower()
+
+    try:
+        entries = list(dirpath.iterdir())
+    except OSError:
+        return False
+
+    for entry in entries:
+        ename_lower = entry.name.lower()
+        if ename_lower == exe_lower:
+            continue
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            continue
+
+        if is_dir:
+            if ename_lower in whitelist_dirs:
+                continue
+            try:
+                sub_entries = [
+                    sub
+                    for sub in entry.iterdir()
+                    if sub.name.lower() not in whitelist_files
+                    and sub.name.lower() not in whitelist_dirs
+                ]
+            except OSError:
+                continue
+            if not sub_entries:
+                continue
+            if ename_lower in companion_dirs:
+                return True
+            for sub in sub_entries:
+                try:
+                    if sub.is_file() and sub.suffix.lower() in companion_exts:
+                        return True
+                except OSError:
+                    continue
+        else:
+            if ename_lower in whitelist_files:
+                continue
+            if entry.suffix.lower() in companion_exts:
+                return True
+
+    return False
+
+
+def classify_exe(
+    fp: Path,
+    root: Path,
+    inst_rule: dict,
+    whitelist_dirs: set[str] | None = None,
+    whitelist_files: set[str] | None = None,
+) -> tuple[str, str]:
+    """判定 .msi / .exe 的归属：installer / portable / uncertain / other。"""
+    wl_dirs = whitelist_dirs if whitelist_dirs is not None else set()
+    wl_files = whitelist_files if whitelist_files is not None else set()
+    suffix = fp.suffix.lower()
+
+    always_exts = {e.lower() for e in inst_rule.get("always_extensions", [])}
+    if suffix in always_exts:
+        return "installer", "安装包留在桌面/下载里，请确认软件已装好再删"
+
+    keyword_exts = {
+        e.lower()
+        for e in inst_rule.get("keyword_extensions", inst_rule.get("extensions", []))
+    }
+    if suffix not in keyword_exts:
+        return "other", ""
+
+    name_lower = fp.name.lower()
+    parent_lower = fp.parent.name.lower()
+    download_dir_names = {
+        d.lower() for d in inst_rule.get("download_dir_names", ["downloads", "下载"])
+    }
+    loose_dir_names = {
+        d.lower() for d in inst_rule.get("loose_dir_names", ["desktop", "桌面"])
+    }
+
+    in_download_dir = parent_lower in download_dir_names
+    in_independent_dir = (
+        fp.parent != root
+        and not in_download_dir
+        and parent_lower not in loose_dir_names
+    )
+
+    uninstall_kws = [
+        k.lower()
+        for k in (
+            list(inst_rule.get("uninstall_keywords", []))
+            + list(inst_rule.get("exclude_keywords", []))
+        )
+        if k
+    ]
+    install_kws = [k.lower() for k in inst_rule.get("name_keywords", []) if k]
+
+    hits_uninstall = any(k in name_lower or k in parent_lower for k in uninstall_kws)
+    hits_install = bool(install_kws) and any(k in name_lower for k in install_kws)
+
+    companion = False
+    if in_independent_dir:
+        companion = has_companion_files(fp.parent, fp.name, inst_rule, wl_dirs, wl_files)
+        if not companion and parent_lower in {"uninstaller", "uninstall"}:
+            grand = fp.parent.parent
+            grand_lower = grand.name.lower()
+            if (
+                grand != root
+                and grand_lower not in download_dir_names
+                and grand_lower not in loose_dir_names
+            ):
+                try:
+                    siblings = [
+                        s
+                        for s in grand.iterdir()
+                        if s.name.lower() != parent_lower
+                        and s.name.lower() not in wl_files
+                        and s.name.lower() not in wl_dirs
+                    ]
+                    if siblings:
+                        companion = True
+                except OSError:
+                    pass
+
+    if hits_uninstall:
+        if in_independent_dir and companion:
+            return "portable", "独立软件目录内的卸载程序，受保护跳过"
+        return "uncertain", "孤立卸载程序，无法确认所属软件是否仍在使用，请人工核对"
+
+    if in_independent_dir and companion:
+        if hits_install:
+            return "uncertain", "文件名含安装词但同目录存在配套文件，信号冲突请人工核对"
+        return "portable", "独立目录且有配套文件，判定为便携/绿色软件，跳过保护"
+
+    if hits_install:
+        return "installer", "安装包留在桌面/下载里，请确认软件已装好再删"
+
+    return "uncertain", "无法确认是安装包还是绿色软件，只进高危待确认，绝不自动删除或移走"
+
+
+def is_installer(fp: Path, inst_rule: dict, root: Path | None = None) -> bool:
+    """兼容旧接口：仅当判定为安装包残留时返回 True。"""
+    kind, _ = classify_exe(fp, root or fp.parent, inst_rule)
+    return kind == "installer"
+
+
+def home_for(suffix: str, homes: dict[str, list[str]]) -> str | None:
+    suffix = suffix.lower()
+    for home_name, exts in homes.items():
+        if suffix in [e.lower() for e in exts]:
+            return home_name
+    return None
+
+
+def scan(roots: list[Path], rules: dict) -> dict:
+    cats = rules["categories"]
+    homes = rules["homes"]
+    org_rule = rules.get("organize", {})
+    ignore_org_exts = {e.lower() for e in org_rule.get("ignore_extensions", [])}
+    collect_root_files = org_rule.get("collect_root_files", True)
+    only_root_unclassified = org_rule.get("only_root_for_unclassified", True)
+    whitelist_dirs = {d.lower() for d in rules["whitelist"]["dir_names"]}
+    whitelist_files = {n.lower() for n in rules["whitelist"].get("file_names", [])}
+    ignore_empty_files = {
+        n.lower() for n in cats.get("empty_items", {}).get("ignore_file_names", [])
+    }
+    temp_exts = {e.lower() for e in cats["temp_files"]["extensions"]}
+    temp_prefixes = cats["temp_files"]["name_prefixes"]
+    garbled_markers = cats["garbled_files"]["markers"]
+    findings: list[dict] = []
+    seen_folders: dict[str, list[Path]] = {}
+
+    def whitelisted_dir(p: Path) -> bool:
+        return any(part.lower() in whitelist_dirs for part in p.parts)
+
+    for root in roots:
+        if not root.exists():
+            findings.append({"path": str(root), "category": "root_missing",
+                             "reason": "这个文件夹不存在，跳过", "size": 0})
+            continue
+        visited_dirs: list[Path] = []
+        dir_direct_files: dict[Path, list[tuple[str, int]]] = {}
+        dir_children: dict[Path, list[Path]] = {}
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirpath_p = Path(dirpath)
+            # 白名单目录：不进去（Windows 下忽略大小写）。
+            dirnames[:] = [d for d in dirnames if d.lower() not in whitelist_dirs]
+            rel_dir = dirpath_p.relative_to(root) if dirpath_p != root else Path(".")
+            if whitelisted_dir(rel_dir):
+                dirnames[:] = []
+                continue
+
+            visited_dirs.append(dirpath_p)
+            dir_children[dirpath_p] = [dirpath_p / d for d in dirnames]
+            direct_files: list[tuple[str, int]] = []
+
+            if dirpath_p != root and is_garbled(dirpath_p.name, garbled_markers):
+                findings.append({"path": str(dirpath_p), "category": "garbled_files",
+                                 "reason": "文件夹名乱码，只进待确认清单，宁可漏掉也不错删",
+                                 "size": 0})
+
+            # 空文件夹（叶子空目录；os.walk 自底向上不好判，这里只记叶子）。
+            if not dirnames and not filenames and dirpath_p != root:
+                findings.append({"path": str(dirpath_p), "category": "empty_items",
+                                 "reason": "空文件夹", "size": 0})
+            for name in filenames:
+                if name.lower() in whitelist_files:
+                    continue
+                fp = dirpath_p / name
+                try:
+                    size = fp.stat().st_size
+                except OSError:
+                    continue
+                direct_files.append((name, size))
+                suffix = fp.suffix.lower()
+                rel = str(fp)
+                is_junk = False
+
+                if size == 0 and name.lower() not in ignore_empty_files:
+                    findings.append({"path": rel, "category": "empty_items",
+                                     "reason": "0 字节文件", "size": 0})
+                    is_junk = True
+                if suffix in temp_exts or any(name.startswith(p) for p in temp_prefixes):
+                    findings.append({"path": rel, "category": "temp_files",
+                                     "reason": f"临时文件（{suffix or name}）", "size": size})
+                    is_junk = True
+                exe_kind, exe_reason = classify_exe(
+                    fp, root, cats["installer_leftovers"], whitelist_dirs, whitelist_files
+                )
+                if exe_kind == "installer":
+                    findings.append({"path": rel, "category": "installer_leftovers",
+                                     "reason": exe_reason,
+                                     "size": size})
+                    is_junk = True
+                elif exe_kind == "uncertain":
+                    findings.append({"path": rel, "category": "uncertain_exe",
+                                     "reason": exe_reason,
+                                     "size": size})
+                    is_junk = True
+                elif exe_kind == "portable":
+                    # 便携/绿色软件及独立目录卸载器：既不进清理，也不进整理，直接跳过保护
+                    is_junk = True
+                if is_garbled(name, garbled_markers):
+                    findings.append({"path": rel, "category": "garbled_files",
+                                     "reason": "文件名乱码，只进待确认清单，宁可漏掉也不错删",
+                                     "size": size})
+                    is_junk = True
+
+                # 整理建议：已判为垃圾候选或忽略扩展名（如快捷方式）的不进整理清单；
+                # 1) 放错分类文件夹；2) 散落在扫描根目录顶层的已知类型文件；3) 顶层未归类扩展名。
+                if not is_junk and suffix not in ignore_org_exts:
+                    home = home_for(suffix, homes)
+                    parent_hint = dirpath_p.name
+                    misplaced = home is not None and parent_hint in homes and parent_hint != home
+                    loose_in_root = collect_root_files and dirpath_p == root and home is not None
+                    unclassified = (home is None and bool(suffix)) and (
+                        dirpath_p == root or not only_root_unclassified
+                    )
+                    if misplaced or loose_in_root or unclassified:
+                        dest_rel = f"待整理_{date.today():%Y-%m-%d}/{home or '未归类'}/{name}"
+                        dest_abs = root / f"待整理_{date.today():%Y-%m-%d}" / (home or "未归类") / name
+                        if misplaced:
+                            reason = f"本该在“{home}”里，却放在“{parent_hint}”文件夹"
+                        elif loose_in_root:
+                            reason = f"散落在 {root.name} 顶层，建议归到“{home}”"
+                        else:
+                            reason = f"扩展名 {suffix} 还没分过家"
+                        findings.append({"path": rel, "category": "organize",
+                                         "reason": reason, "size": size,
+                                         "proposed_dest": dest_rel,
+                                         "dest_path": str(dest_abs),
+                                         "root": str(root)})
+
+            dir_direct_files[dirpath_p] = direct_files
+
+        # 单遍自底向上计算文件夹指纹（O(N)，避免对深目录反复 rglob）。
+        dir_fp: dict[Path, str] = {}
+        for d in reversed(visited_dirs):
+            entries = [f"F:{fname}:{fsize}" for fname, fsize in sorted(dir_direct_files[d])]
+            for child in sorted(dir_children[d], key=lambda p: p.name):
+                cfp = dir_fp.get(child, "")
+                if cfp:
+                    entries.append(f"D:{child.name}:{cfp}")
+            if entries:
+                fp_val = hashlib.md5("\n".join(entries).encode("utf-8", "replace")).hexdigest()
+                dir_fp[d] = fp_val
+                if d != root:
+                    seen_folders.setdefault(fp_val, []).append(d)
+            else:
+                dir_fp[d] = ""
+
+    # 先找出所有同名且内容清单相同的重复组，再去掉父目录已重复时的嵌套子目录。
+    dup_groups: list[list[Path]] = []
+    all_dup_paths: set[Path] = set()
+    for fingerprint, folders in seen_folders.items():
+        if len(folders) > 1 and fingerprint:
+            names = {f.name for f in folders}
+            if len(names) == 1:
+                dup_groups.append(folders)
+                all_dup_paths.update(folders)
+
+    def has_dup_ancestor(p: Path) -> bool:
+        return any(anc in all_dup_paths for anc in p.parents)
+
+    group_idx = 0
+    for folders in dup_groups:
+        # 如果这一组里的每个文件夹都已经包含在某个重复父目录下，就不重复展开子目录。
+        if all(has_dup_ancestor(f) for f in folders):
+            continue
+        group_idx += 1
+        gid = f"dup-{group_idx}"
+        for f in folders:
+            try:
+                mtime = datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            except OSError:
+                mtime = "-"
+            findings.append({"path": str(f), "category": "duplicate_folders",
+                             "reason": f"重复文件夹：与 {len(folders) - 1} 个同名文件夹内容清单相同，动手前必须弹窗确认",
+                             "size": 0, "group_id": gid, "group_size": len(folders),
+                             "mtime": mtime})
+
+    total = sum(f["size"] for f in findings if f["category"] != "organize")
+    by_cat: dict[str, int] = {}
+    for f in findings:
+        by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
+    return {"roots": [str(r) for r in roots], "total_candidate_bytes": total,
+            "by_category": by_cat, "findings": findings}
+
+
+def _latest_log(log_dir: Path) -> Path | None:
+    if not log_dir.exists():
+        return None
+    logs = sorted(log_dir.glob("run_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return logs[0] if logs else None
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    rules = load_rules(args.rules)
+    roots = args.roots if args.roots is not None else default_roots()
+    for r in roots:
+        if is_forbidden(r):
+            print(f"拒绝扫描：{r}（系统盘根目录 / Windows / 用户主目录不能扫）", file=sys.stderr)
+            return 2
+    result = scan(roots, rules)
+    print(f"v{VERSION} 扫描完成（只扫描，没有删、没有移任何文件）")
+    print(f"扫描范围：{', '.join(result['roots'])}")
+    print(f"候选文件总大小：{result['total_candidate_bytes'] / 1024 / 1024:.2f} MB")
+    for cat, n in result["by_category"].items():
+        label = rules["categories"].get(cat, {}).get("label", cat)
+        print(f"  {label}（{cat}）：{n} 项")
+    for f in result["findings"]:
+        extra = f" → 建议收到 {f['proposed_dest']}" if f.get("proposed_dest") else ""
+        print(f"  [{f['category']}] {f['path']} — {f['reason']}{extra}")
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False, indent=2)
+        print(f"报告已存到：{args.report}")
+    return 0
+
+
+def _cmd_clean(args: argparse.Namespace) -> int:
+    rules = load_rules(args.rules)
+    roots = args.roots if args.roots is not None else default_roots()
+    for r in roots:
+        if is_forbidden(r):
+            print(f"拒绝扫描：{r}（系统盘根目录 / Windows / 用户主目录不能扫）", file=sys.stderr)
+            return 2
+
+    result = scan(roots, rules)
+    plan, dup_groups = build_plan(result)
+    if not plan:
+        print(f"v{VERSION}：扫描范围 {', '.join(result['roots'])} 很干净，没有需要清理或整理的项目。")
+        return 0
+
+    if args.dry_run:
+        default_sel = [i for i in plan if i["default_selected"]]
+        default_unsel = [i for i in plan if not i["default_selected"]]
+        report = execute_plan(
+            default_sel, dup_groups, result["roots"], args.log_dir, dry_run=True
+        )
+        print(f"v{VERSION} 演练模式（--dry-run，没有删除或移动任何文件）")
+        print(f"扫描范围：{', '.join(result['roots'])}")
+        print(f"默认勾选将执行：{len(default_sel)} 项；默认不勾选（需手动确认）：{len(default_unsel)} 项")
+        for op in report["operations"]:
+            arrow = f" → {op['dest']}" if op["action"] == "move" else " → Windows 回收站"
+            print(f"  [默认勾·{op['category']}] {op['src']}{arrow}")
+        for item in default_unsel:
+            tag = "高危·默认不勾" if item["high_risk"] else "默认不勾"
+            print(f"  [{tag}·{item['category']}] {item['path']} — {item['reason']}")
+        return 0
+
+    from confirm_ui import confirm_plan_dialog, show_result_dialog
+
+    selected = confirm_plan_dialog(plan, dup_groups, result["roots"])
+    if not selected:
+        print("已取消，没有删除或移动任何文件。")
+        return 0
+
+    report = execute_plan(
+        selected, dup_groups, result["roots"], args.log_dir, dry_run=False
+    )
+    s = report["summary"]
+    print(
+        f"v{VERSION} 执行完成：移入回收站 {s['deleted']} 项，整理移动 {s['moved']} 项，"
+        f"跳过 {s['skipped']} 项，失败 {s['failed']} 项。"
+    )
+    if report.get("log_path"):
+        print(f"操作日志：{report['log_path']}")
+    show_result_dialog(report)
+    return 0
+
+
+def _cmd_undo(args: argparse.Namespace) -> int:
+    log_path = args.log
+    if log_path is None:
+        log_path = _latest_log(args.log_dir)
+        if log_path is None:
+            print(f"在 {args.log_dir} 里没找到操作日志（run_*.json）。", file=sys.stderr)
+            return 1
+    if not log_path.exists():
+        print(f"日志文件不存在：{log_path}", file=sys.stderr)
+        return 1
+
+    res = undo_log(log_path, dry_run=args.dry_run)
+    prefix = "演练模式（--dry-run，未实际移动）" if args.dry_run else "撤销完成"
+    print(f"v{VERSION} {prefix}（日志：{res['log_path']}）")
+    print(f"  移回原位：{res['restored']} 项，跳过：{res['skipped']} 项，失败：{res['failed']} 项")
+    for d in res["details"]:
+        print(f"  [{d['status']}] {d['from']} → {d['to']}（{d['message']}）")
+    if res["recycled_in_log"]:
+        print(
+            f"提示：该次日志中另有 {res['recycled_in_log']} 项已移入 Windows 回收站，"
+            "如需还原请打开桌面“回收站”右键还原。"
+        )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=f"文件清道夫 v{VERSION}：先扫描、弹窗确认后再清理（进回收站）与整理。"
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    scan_p = sub.add_parser("scan", help="只扫描不改动，列出候选清单")
+    scan_p.add_argument("--roots", nargs="*", type=Path, default=None,
+                        help="要扫的文件夹，默认桌面和下载")
+    scan_p.add_argument("--report", type=Path, default=None, help="把 JSON 报告存到这个文件")
+    scan_p.add_argument("--rules", type=Path, default=RULES_PATH, help="规则文件路径")
+
+    clean_p = sub.add_parser("clean", help="扫描并弹窗确认后执行清理（进回收站）与整理")
+    clean_p.add_argument("--roots", nargs="*", type=Path, default=None,
+                         help="要扫的文件夹，默认桌面和下载")
+    clean_p.add_argument("--rules", type=Path, default=RULES_PATH, help="规则文件路径")
+    clean_p.add_argument("--dry-run", action="store_true",
+                         help="演练模式：只打印默认计划，不弹窗、不改动任何文件")
+    clean_p.add_argument("--log-dir", type=Path, default=DEFAULT_LOG_DIR,
+                         help="操作日志保存目录（默认项目下 logs/）")
+
+    undo_p = sub.add_parser("undo", help="按操作日志把“整理移动”的文件一键移回原位")
+    undo_p.add_argument("log", nargs="?", type=Path, default=None,
+                        help="日志文件路径，不填则默认取最近一次日志")
+    undo_p.add_argument("--dry-run", action="store_true", help="只预览会还原哪些文件，不实际移动")
+    undo_p.add_argument("--log-dir", type=Path, default=DEFAULT_LOG_DIR,
+                        help="日志目录（未指定具体文件时从此目录找最新日志）")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "scan":
+        return _cmd_scan(args)
+    if args.cmd == "clean":
+        return _cmd_clean(args)
+    if args.cmd == "undo":
+        return _cmd_undo(args)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

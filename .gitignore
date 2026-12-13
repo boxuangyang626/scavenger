@@ -1,0 +1,25 @@
+# 本地扫描报告、规划草稿与运行日志（可能含本机路径或草稿备注）
+d-scan.json
+logs/
+PLAN.md
+
+# 整理生成的临时目录
+待整理_*/
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+.pytest_cache/
+
+# 日志与系统/编辑器杂项
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
