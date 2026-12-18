@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/scavenger-icon.png" alt="Scavenger Icon" width="128" />
+</p>
+
 # Scavenger（文件清道夫）— v0.6.3
 Scavenger is a safety-first Windows file cleanup and organizing tool, written in pure Python (standard library only, zero dependencies). It finds installer leftovers, garbled filenames, temp files, empty items, duplicate folders, and unknown executables — then shows everything in a confirmation dialog before touching a single file. Deletions go to the Windows Recycle Bin (never permanent), organizing moves can be undone, high-risk items are never pre-checked, and portable apps are protected. Built for the clutter Chinese Windows users actually have: WeChat/QQ caches, mojibake filenames, and messy Desktop/Downloads folders.
 
@@ -96,6 +100,9 @@ scavenger/
 ├── CHANGELOG.md        # 版本更新记录
 ├── rules.json          # 外置分类、整理与白名单规则
 ├── .gitignore          # Git 忽略配置
+├── assets/
+│   ├── scavenger-icon.png  # 高清透明 PNG 图标（1024×1024）
+│   └── scavenger.ico       # Windows 多分辨率 ICO 图标
 ├── src/
 │   ├── cleaner.py      # 命令行入口（scan / clean / undo）与扫描逻辑
 │   ├── actions.py      # 计划构建、护栏校验、Windows 回收站、安全移动与 undo
