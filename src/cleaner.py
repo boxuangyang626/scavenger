@@ -1,4 +1,4 @@
-"""Scavenger（文件清道夫）— v0.6.3
+"""Scavenger（文件清道夫）— v0.6.4
 
 支持三种子命令：
   * scan  ：只扫描，不删除、不移动，列出五类候选 + 整理建议。
@@ -245,7 +245,6 @@ def scan(roots: list[Path], rules: dict) -> dict:
     org_rule = rules.get("organize", {})
     ignore_org_exts = {e.lower() for e in org_rule.get("ignore_extensions", [])}
     collect_root_files = org_rule.get("collect_root_files", True)
-    only_root_unclassified = org_rule.get("only_root_for_unclassified", True)
     whitelist_dirs = {d.lower() for d in rules["whitelist"]["dir_names"]}
     whitelist_files = {n.lower() for n in rules["whitelist"].get("file_names", [])}
     ignore_empty_files = {
@@ -306,11 +305,11 @@ def scan(roots: list[Path], rules: dict) -> dict:
 
                 if size == 0 and name.lower() not in ignore_empty_files:
                     findings.append({"path": rel, "category": "empty_items",
-                                     "reason": "0 字节文件", "size": 0})
+                                     "reason": "0 字节文件（可能是占位/标记文件）", "size": 0})
                     is_junk = True
                 if suffix in temp_exts or any(name.startswith(p) for p in temp_prefixes):
                     findings.append({"path": rel, "category": "temp_files",
-                                     "reason": f"临时文件（{suffix or name}）", "size": size})
+                                     "reason": f"疑似临时文件（{suffix or name}）", "size": size})
                     is_junk = True
                 exe_kind, exe_reason = classify_exe(
                     fp, root, cats["installer_leftovers"], whitelist_dirs, whitelist_files
@@ -335,29 +334,26 @@ def scan(roots: list[Path], rules: dict) -> dict:
                     is_junk = True
 
                 # 整理建议：已判为垃圾候选或忽略扩展名（如快捷方式）的不进整理清单；
-                # 1) 放错分类文件夹；2) 散落在扫描根目录顶层的已知类型文件；3) 顶层未归类扩展名。
+                # 仅处理两类已知扩展名文件：1) 放错分类文件夹；2) 散落在扫描根目录顶层的已知类型文件。
+                # 未知扩展名不进整理，避免被默认移走。
                 if not is_junk and suffix not in ignore_org_exts:
                     home = home_for(suffix, homes)
-                    parent_hint = dirpath_p.name
-                    misplaced = home is not None and parent_hint in homes and parent_hint != home
-                    loose_in_root = collect_root_files and dirpath_p == root and home is not None
-                    unclassified = (home is None and bool(suffix)) and (
-                        dirpath_p == root or not only_root_unclassified
-                    )
-                    if misplaced or loose_in_root or unclassified:
-                        dest_rel = f"待整理_{date.today():%Y-%m-%d}/{home or '未归类'}/{name}"
-                        dest_abs = root / f"待整理_{date.today():%Y-%m-%d}" / (home or "未归类") / name
-                        if misplaced:
-                            reason = f"本该在“{home}”里，却放在“{parent_hint}”文件夹"
-                        elif loose_in_root:
-                            reason = f"散落在 {root.name} 顶层，建议归到“{home}”"
-                        else:
-                            reason = f"扩展名 {suffix} 还没分过家"
-                        findings.append({"path": rel, "category": "organize",
-                                         "reason": reason, "size": size,
-                                         "proposed_dest": dest_rel,
-                                         "dest_path": str(dest_abs),
-                                         "root": str(root)})
+                    if home is not None:
+                        parent_hint = dirpath_p.name
+                        misplaced = parent_hint in homes and parent_hint != home
+                        loose_in_root = collect_root_files and dirpath_p == root
+                        if misplaced or loose_in_root:
+                            dest_rel = f"待整理_{date.today():%Y-%m-%d}/{home}/{name}"
+                            dest_abs = root / f"待整理_{date.today():%Y-%m-%d}" / home / name
+                            if misplaced:
+                                reason = f"本该在“{home}”里，却放在“{parent_hint}”文件夹"
+                            else:
+                                reason = f"散落在 {root.name} 顶层，建议归到“{home}”"
+                            findings.append({"path": rel, "category": "organize",
+                                             "reason": reason, "size": size,
+                                             "proposed_dest": dest_rel,
+                                             "dest_path": str(dest_abs),
+                                             "root": str(root)})
 
             dir_direct_files[dirpath_p] = direct_files
 
@@ -403,11 +399,17 @@ def scan(roots: list[Path], rules: dict) -> dict:
             except OSError:
                 mtime = "-"
             findings.append({"path": str(f), "category": "duplicate_folders",
-                             "reason": f"重复文件夹：与 {len(folders) - 1} 个同名文件夹内容清单相同，动手前必须弹窗确认",
+                             "reason": f"疑似重复文件夹：与 {len(folders) - 1} 个同名文件夹仅文件名+大小清单相同，未核对文件内容，动手前必须弹窗确认",
                              "size": 0, "group_id": gid, "group_size": len(folders),
                              "mtime": mtime})
 
-    total = sum(f["size"] for f in findings if f["category"] != "organize")
+    seen_candidate_sizes: dict[str, int] = {}
+    for f in findings:
+        if f["category"] == "organize":
+            continue
+        np = os.path.normcase(os.path.abspath(f["path"]))
+        seen_candidate_sizes[np] = max(seen_candidate_sizes.get(np, 0), f["size"])
+    total = sum(seen_candidate_sizes.values())
     by_cat: dict[str, int] = {}
     for f in findings:
         by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
@@ -432,7 +434,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     result = scan(roots, rules)
     print(f"v{VERSION} 扫描完成（只扫描，没有删、没有移任何文件）")
     print(f"扫描范围：{', '.join(result['roots'])}")
-    print(f"候选文件总大小：{result['total_candidate_bytes'] / 1024 / 1024:.2f} MB")
+    print(f"候选文件逻辑大小（按路径去重，非预计释放空间）：{result['total_candidate_bytes'] / 1024 / 1024:.2f} MB")
     for cat, n in result["by_category"].items():
         label = rules["categories"].get(cat, {}).get("label", cat)
         print(f"  {label}（{cat}）：{n} 项")

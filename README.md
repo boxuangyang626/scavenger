@@ -2,22 +2,22 @@
   <img src="assets/scavenger-icon.png" alt="Scavenger Icon" width="128" />
 </p>
 
-# Scavenger（文件清道夫）— v0.6.3
+# Scavenger（文件清道夫）— v0.6.4
 Scavenger is a safety-first Windows file cleanup and organizing tool, written in pure Python (standard library only, zero dependencies). It finds installer leftovers, garbled filenames, temp files, empty items, duplicate folders, and unknown executables — then shows everything in a confirmation dialog before touching a single file. Deletions go to the Windows Recycle Bin (never permanent), organizing moves can be undone, high-risk items are never pre-checked, and portable apps are protected. Built for the clutter Chinese Windows users actually have: WeChat/QQ caches, mojibake filenames, and messy Desktop/Downloads folders.
 
 Windows 下的本地文件清理与整理工具，纯 Python 标准库实现，零第三方依赖。
 
 它同时完成两件事：
-1. **筛选候选垃圾与可疑程序**：识别五类常见冗余项（安装包残留、乱码文件/文件夹、临时文件、空文件/空文件夹、重复文件夹）以及无法确定性质的独立 `.exe`（`uncertain_exe`），在确认窗口中勾选后移入 **Windows 回收站**。
-2. **整理散落或放错位置的文件**：把桌面/下载顶层散落文件、放错分类文件夹的文件按扩展名归类到 `待整理_YYYY-MM-DD/<家>/`，并记录操作日志以支持 `undo` 一键移回原位。
+1. **筛选候选垃圾与可疑程序**：识别五类常见候选冗余项（安装包残留、疑似文件名乱码、疑似临时文件、空文件/空文件夹、疑似重复文件夹）以及无法确定性质的独立 `.exe`（`uncertain_exe`），在确认窗口中勾选后移入 **Windows 回收站**。
+2. **整理散落或放错位置的文件**：把桌面/下载顶层已知类型的散落文件、放错分类文件夹的文件按扩展名归类到 `待整理_YYYY-MM-DD/<家>/`（未知扩展名不进整理），并记录操作日志以支持 `undo` 一键移回原位。
 
 ---
 
 ## 安全原则
 
 - **动手前必须确认**：所有删除与移动操作均先弹出三标签页窗口列出明细，点击“确认执行”后才执行；取消或直接关闭窗口不会改动任何文件。
-- **保守的默认勾选策略**：默认仅勾选「临时文件」「空文件/空文件夹」与「整理移动」；「安装包残留」「不确定程序」「乱码文件/文件夹」「重复文件夹」默认全部不勾选。
-- **高危页二次确认与重复保护**：「高危待确认」标签页包含乱码、重复文件夹与不确定程序，**默认全不勾选且不提供“全选”按钮**；勾选任何高危项执行前都会弹出二次确认框；每组重复文件夹在弹窗前端与执行后端均强制至少保留 1 份，禁止全部删除。
+- **保守的默认勾选策略**：默认仅勾选「疑似临时文件」「空文件/空文件夹」与「整理移动」；「安装包残留」「不确定程序」「疑似文件名乱码」「疑似重复文件夹」默认全部不勾选。
+- **高危页二次确认与重复保护**：「高危待确认」标签页包含疑似文件名乱码、疑似重复文件夹与不确定程序，**默认全不勾选且不提供“全选”按钮**；勾选任何高危项执行前都会弹出二次确认框；每组重复文件夹在弹窗前端与执行后端均强制至少保留 1 份，禁止全部删除。
 - **系统目录与关键文件硬保护**：拒绝扫描盘符根目录、`C:\Windows`、用户主目录本身；扫描阶段跳过 `rules.json` 中的系统/开发/聊天白名单目录及关键系统文件；执行阶段内置 `HARD_PROTECTED_FILES`（如 `pagefile.sys`、`hiberfil.sys`、`swapfile.sys`、`bootTel.dat`、`DumpStack.log.tmp`、`bootmgr`、`bootnxt`）硬护栏，绝不删除或移动。
 - **可还原、不覆盖、不自动静默删除**：删除一律调用 Windows 原生 `SHFileOperationW`（`FO_DELETE` + `FOF_ALLOWUNDO`）移入系统回收站，绝不调用永久删除接口；整理移动遇重名自动改名为 `文件名 (1).ext`，绝不覆盖已有文件；便携/绿色软件及独立软件目录内的卸载程序直接跳过保护，`.exe` 绝不进入默认勾选的整理列表；工具完全离线运行，无联网行为。
 
@@ -25,15 +25,17 @@ Windows 下的本地文件清理与整理工具，纯 Python 标准库实现，�
 
 ## 分类说明
 
+> **候选不等于垃圾**：扫描列出的所有条目只是按规则筛出的候选建议，动手前请在确认窗口中核对再勾选。
+
 | 类别标识 | 显示名称 | 判定规则 | 弹窗页 | 默认勾选 | 执行动作 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `temp_files` | 临时文件 | `.tmp`、`.log`、`.cache`、`.bak`、`.dmp` 或 `~$` 开头文件 | 清理 | 是 | 移入回收站 |
-| `empty_items` | 空文件/空文件夹 | 0 字节文件（豁免 `__init__.py`、`.gitkeep`、`.keep`、`py.typed`）与叶子空文件夹 | 清理 | 是 | 移入回收站 |
+| `temp_files` | 疑似临时文件 | `.tmp`、`.cache` 文件（不包含 `.bak`/`.log`/`.dmp` 与 `~$` 锁文件） | 清理 | 是 | 移入回收站 |
+| `empty_items` | 空文件/空文件夹 | 0 字节文件（可能是占位/标记文件；豁免 `__init__.py`、`.gitkeep`、`.keep`、`py.typed`）与叶子空文件夹 | 清理 | 是 | 移入回收站 |
 | `installer_leftovers` | 安装包残留 | `.msi` 文件；或无配套文件且文件名含安装关键词（不含卸载词）的 `.exe` | 清理 | 否 | 移入回收站 |
 | `uncertain_exe` | 不确定程序 | 无安装关键词的单独 `.exe`、下载/桌面孤立卸载器、或含安装词但同目录有配套文件的冲突 `.exe` | 高危待确认 | 否（无全选 + 二次确认） | 移入回收站 |
-| `garbled_files` | 乱码文件 | 文件名或文件夹名含 `\ufffd`、`锟斤拷`、`烫烫烫`、`屯屯屯` 等异常字符 | 高危待确认 | 否（无全选 + 二次确认） | 移入回收站 |
-| `duplicate_folders` | 重复文件夹 | 同名且内部文件清单（文件名+大小+子目录结构 MD5）一致的文件夹 | 高危待确认 | 否（无全选 + 至少留 1 份） | 移入回收站 |
-| `organize` | 整理移动 | 未命中垃圾且非 `.lnk`/`.url`/`.exe` 的顶层散落文件、放错分类文件夹文件、顶层未归类扩展名 | 整理 | 是 | 移至 `待整理_YYYY-MM-DD/<家>/` |
+| `garbled_files` | 疑似文件名乱码 | 文件名或文件夹名含 `\ufffd`、`锟斤拷`、`烫烫烫`、`屯屯屯` 等异常字符 | 高危待确认 | 否（无全选 + 二次确认） | 移入回收站 |
+| `duplicate_folders` | 疑似重复文件夹 | 同名且内部文件清单（仅文件名+大小+子目录结构 MD5，未核对文件内容）一致的文件夹 | 高危待确认 | 否（无全选 + 至少留 1 份） | 移入回收站 |
+| `organize` | 整理移动 | 未命中垃圾且非 `.lnk`/`.url`/`.exe` 的顶层已知类型散落文件、放错分类文件夹文件（未知扩展名不进整理） | 整理 | 是 | 移至 `待整理_YYYY-MM-DD/<家>/` |
 | — | 便携/绿色软件（跳过保护） | 位于独立软件子文件夹且同目录有配套文件（`.dll`/配置/数据等）或非空资源子目录的 `.exe`（含同目录下卸载器） | 不入清单 | — | 跳过，不清理也不整理 |
 
 ---
@@ -82,7 +84,7 @@ python tests/test_actions.py
 
 ## 规则外置说明（`rules.json`）
 
-项目的判定规则与源码分离，全部集中在根目录的 [rules.json](rules.json) 中，新增或调整规则通常无需修改 Python 代码：
+项目的判定参数与源码分离，集中在根目录的 [rules.json](rules.json) 中：已有分类内增删扩展名、关键词或白名单直接改 JSON 即可；如需新增判定逻辑或新的分类机制，仍需修改 Python 程序。
 
 - `categories`：配置五类垃圾及 `uncertain_exe` 的判定参数（扩展名、安装/卸载关键词、乱码标记、`downloads/下载` 与 `desktop/桌面` 目录名、便携软件配套扩展名 `companion_extensions` 与资源子目录名 `companion_dir_names`、空文件豁免名单等）。
 - `homes`：按扩展名划分 7 个整理去向（`图片`、`文档`、`安装包`、`压缩包`、`视频`、`音频`、`代码脚本`；注意 `.exe` 不在其中）。

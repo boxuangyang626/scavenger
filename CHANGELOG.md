@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.6.4 — 2026-12-20（降低分类误报）
+
+- **收窄临时文件规则**：`rules.json` 中 `temp_files.extensions` 移除 `.bak`、`.log`、`.dmp`，仅保留 `.tmp`、`.cache`；`name_prefixes` 移除 `~$`；显示名称改为「疑似临时文件」，降低默认勾选下的误删风险。
+- **疑似重复文件夹措辞明确化**：`duplicate_folders` 显示名称改为「疑似重复文件夹」，原因与确认页明确注明「仅文件名+大小清单相同，未核对文件内容」；保留默认不勾选、高危二次确认与每组至少留 1 份护栏。
+- **未知扩展名不进整理**：`src/cleaner.py` 的 `scan()` 移除 `unclassified`（「未归类」）分支，仅保留放错分类（`misplaced`）与顶层已知类型散落文件（`loose_in_root`），避免未知后缀文件被默认移走。
+- **候选大小按路径去重**：`total_candidate_bytes` 按 `os.path.normcase(os.path.abspath(path))` 去重后再求和，避免同一文件命中多类时重复计数；终端输出文案更新为「候选文件逻辑大小（按路径去重，非预计释放空间）」。
+- **细节与文档修正**：`garbled_files` 显示名称改为「疑似文件名乱码」；空文件原因注明可能是占位/标记文件；`README.md` 同步更新分类表、补充「候选不等于垃圾」说明，并修正规则外置说明（已有分类内改 JSON 即可，新增判定逻辑需改程序）。
+- **测试扩充**：`tests/test_scan.py` 新增 `test_backup_not_temp`、`test_unknown_suffix_no_move`、`test_candidate_size_dedup`、`test_scan_preserves_files`。
+
 ## v0.6.3 — 2026-12-13（便携软件识别与不确定 exe 保护）
 
 - 新增 `classify_exe()` 与 `has_companion_files()`：位于独立软件子文件夹且同目录存在配套文件（`.dll/.ini/.cfg/.conf/.json/.xml/.dat/.db/.pak/.manifest/.so/.ocx/.pyd/.bin`）或非空资源子目录的 `.exe` 判定为便携/绿色软件，直接跳过保护（既不进清理也不进整理）。

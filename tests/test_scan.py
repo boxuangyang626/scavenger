@@ -75,8 +75,9 @@ def test_scan_finds_all_five_categories():
         r = subprocess.run(
             [sys.executable, str(HERE / "src" / "cleaner.py"), "scan",
              "--roots", str(desktop), str(downloads), "--report", str(report)],
-            capture_output=True, text=True)
+            capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr
+        assert "候选文件逻辑大小（按路径去重，非预计释放空间）" in r.stdout, r.stdout
         data = json.loads(report.read_text(encoding="utf-8"))
         cats = data["by_category"]
         for needed in ("installer_leftovers", "uncertain_exe", "temp_files", "empty_items",
@@ -93,29 +94,35 @@ def test_scan_finds_all_five_categories():
         uncertains = {Path(f["path"]).name for f in data["findings"]
                       if f["category"] == "uncertain_exe"}
         assert uncertains == {"Plain Craft Launcher.exe"}, uncertains
-        # 2. 快捷方式、desktop.ini、项目子目录、临时文件、.exe 都不应进 organize；
-        #    顶层散落文件、放错文件夹、未归类文件都应进 organize
+        # 1.5 临时规则收窄后：.log 和 ~$ 前缀不再算 temp_files，仅 .tmp/.cache 命中
+        temps = {Path(f["path"]).name for f in data["findings"]
+                 if f["category"] == "temp_files"}
+        assert temps == {"tempfile.tmp"}, temps
+        # 2. 快捷方式、desktop.ini、项目子目录、临时文件、.exe、未知后缀都不应进 organize；
+        #    顶层已知类型散落文件、放错分类文件夹文件应进 organize
         org_map = {Path(f["path"]).name: f["proposed_dest"]
                    for f in data["findings"] if f["category"] == "organize"}
         assert set(org_map) == {
-            "photo.jpg", "mystery.xyz", "helper.py"
+            "photo.jpg", "helper.py"
         }, org_map
+        assert "mystery.xyz" not in org_map, "未知后缀不应进 organize"
         assert not any(
             f["path"].lower().endswith(".exe")
             for f in data["findings"]
             if f["category"] == "organize"
         ), "任何 .exe 都不应进入 organize"
         assert "/图片/photo.jpg" in org_map["photo.jpg"]
-        assert "/未归类/mystery.xyz" in org_map["mystery.xyz"]
         assert "/代码脚本/helper.py" in org_map["helper.py"]
-        # 3. 0 字节 __init__.py 不算空垃圾
-        empty_names = {Path(f["path"]).name for f in data["findings"]
+        # 3. 0 字节 __init__.py 不算空垃圾；空文件原因注明占位/标记文件
+        empty_items = {Path(f["path"]).name: f["reason"] for f in data["findings"]
                        if f["category"] == "empty_items"}
-        assert "__init__.py" not in empty_names, empty_names
-        # 4. 重复文件夹只报顶层“备份”，不重复展开里面的“子层”
-        dup_names = [Path(f["path"]).name for f in data["findings"]
-                     if f["category"] == "duplicate_folders"]
+        assert "__init__.py" not in empty_items, empty_items
+        assert "占位/标记文件" in empty_items["empty.txt"], empty_items["empty.txt"]
+        # 4. 重复文件夹只报顶层“备份”，不重复展开里面的“子层”，且明确说明未核对文件内容
+        dup_items = [f for f in data["findings"] if f["category"] == "duplicate_folders"]
+        dup_names = [Path(f["path"]).name for f in dup_items]
         assert dup_names == ["备份", "备份"], dup_names
+        assert all("仅文件名+大小清单相同，未核对文件内容" in f["reason"] for f in dup_items)
         # 5. 乱码文件和乱码文件夹都能挑出
         garbled_names = {Path(f["path"]).name for f in data["findings"]
                          if f["category"] == "garbled_files"}
@@ -234,6 +241,133 @@ def test_exe_classification():
         print("exe 五类细分场景测试通过！")
 
 
+def test_backup_not_temp():
+    """临时规则收窄：.bak / .log / .dmp / ~$ 不进 temp_files，仅 .tmp / .cache 命中。"""
+    sys.path.insert(0, str(HERE / "src"))
+    import cleaner
+
+    rules = cleaner.load_rules()
+    with tempfile.TemporaryDirectory() as td:
+        desktop = Path(td) / "Desktop"
+        desktop.mkdir()
+        (desktop / "important.bak").write_text("backup", encoding="utf-8")
+        (desktop / "app.log").write_text("log", encoding="utf-8")
+        (desktop / "crash.dmp").write_bytes(b"dmp")
+        (desktop / "~$paper.caj").write_text("lock", encoding="utf-8")
+        (desktop / "scratch.tmp").write_text("tmp", encoding="utf-8")
+        (desktop / "web.cache").write_text("cache", encoding="utf-8")
+
+        res = cleaner.scan([desktop], rules)
+        temp_names = {Path(f["path"]).name for f in res["findings"] if f["category"] == "temp_files"}
+        assert "important.bak" not in temp_names, temp_names
+        assert "app.log" not in temp_names, temp_names
+        assert "crash.dmp" not in temp_names, temp_names
+        assert "~$paper.caj" not in temp_names, temp_names
+        assert temp_names == {"scratch.tmp", "web.cache"}, temp_names
+        print("test_backup_not_temp 通过！")
+
+
+def test_unknown_suffix_no_move():
+    """未知扩展名不进 organize；顶层已知类型散落文件与放错分类文件仍正常进 organize。"""
+    sys.path.insert(0, str(HERE / "src"))
+    import cleaner
+
+    rules = cleaner.load_rules()
+    with tempfile.TemporaryDirectory() as td:
+        desktop = Path(td) / "Desktop"
+        desktop.mkdir()
+        # 未知扩展名（不在 rules.json homes 中）
+        (desktop / "mystery.xyz").write_text("unknown", encoding="utf-8")
+        (desktop / "thesis.caj").write_text("caj", encoding="utf-8")
+        # 已知类型顶层散落文件（验证 loose_in_root 未被误杀）
+        (desktop / "report.pdf").write_bytes(b"%PDF-1.4")
+        (desktop / "helper.py").write_text("print(1)", encoding="utf-8")
+        # 放错分类文件夹的文件（验证 misplaced 保留）
+        docs = desktop / "文档"
+        docs.mkdir()
+        (docs / "pic.png").write_bytes(b"png")
+
+        res = cleaner.scan([desktop], rules)
+        org_map = {
+            Path(f["path"]).name: f["proposed_dest"]
+            for f in res["findings"]
+            if f["category"] == "organize"
+        }
+        assert "mystery.xyz" not in org_map, org_map
+        assert "thesis.caj" not in org_map, org_map
+        assert set(org_map) == {"report.pdf", "helper.py", "pic.png"}, org_map
+        assert "/文档/report.pdf" in org_map["report.pdf"]
+        assert "/代码脚本/helper.py" in org_map["helper.py"]
+        assert "/图片/pic.png" in org_map["pic.png"]
+        print("test_unknown_suffix_no_move 通过！")
+
+
+def test_candidate_size_dedup():
+    """同一文件同时命中多类候选时，total_candidate_bytes 按路径去重只统计一次。"""
+    sys.path.insert(0, str(HERE / "src"))
+    import cleaner
+
+    rules = cleaner.load_rules()
+    with tempfile.TemporaryDirectory() as td:
+        desktop = Path(td) / "Desktop"
+        downloads = Path(td) / "Downloads"
+        desktop.mkdir()
+        downloads.mkdir()
+
+        # 同时命中 temp_files 和 garbled_files（1234 字节）
+        (desktop / "锟斤拷缓存.tmp").write_bytes(b"a" * 1234)
+        # 单独命中 temp_files（500 字节）
+        (desktop / "plain.tmp").write_bytes(b"b" * 500)
+        # 仅进 organize（不计入 total_candidate_bytes）
+        (desktop / "note.txt").write_bytes(b"c" * 9999)
+        # 重复文件夹（duplicate_folders size=0）
+        for parent in (desktop, downloads):
+            dup = parent / "同清单"
+            dup.mkdir()
+            (dup / "x.txt").write_bytes(b"d" * 100)
+
+        res = cleaner.scan([desktop, downloads], rules)
+        dual_cats = {
+            f["category"]
+            for f in res["findings"]
+            if Path(f["path"]).name == "锟斤拷缓存.tmp"
+        }
+        assert dual_cats == {"temp_files", "garbled_files"}, dual_cats
+        assert res["total_candidate_bytes"] == 1234 + 500, res["total_candidate_bytes"]
+        print("test_candidate_size_dedup 通过！")
+
+
+def test_scan_preserves_files():
+    """扫描只读不改：扫描前后目录树与文件内容完全一致。"""
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        desktop = build_fixture(base)
+        downloads = base / "Downloads"
+
+        def snapshot(roots: list[Path]) -> dict[str, bytes | None]:
+            snap: dict[str, bytes | None] = {}
+            for root in roots:
+                for p in sorted(root.rglob("*")):
+                    rel = str(p.relative_to(base))
+                    snap[rel] = None if p.is_dir() else p.read_bytes()
+            return snap
+
+        before = snapshot([desktop, downloads])
+        r = subprocess.run(
+            [sys.executable, str(HERE / "src" / "cleaner.py"), "scan",
+             "--roots", str(desktop), str(downloads)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        assert r.returncode == 0, r.stderr
+        after = snapshot([desktop, downloads])
+        assert before == after, "扫描后文件树或内容被意外改动"
+        print("test_scan_preserves_files 通过！")
+
+
 if __name__ == "__main__":
     test_scan_finds_all_five_categories()
     test_exe_classification()
+    test_backup_not_temp()
+    test_unknown_suffix_no_move()
+    test_candidate_size_dedup()
+    test_scan_preserves_files()

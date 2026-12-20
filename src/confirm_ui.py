@@ -20,12 +20,12 @@ CHECKED = "☑"
 UNCHECKED = "☐"
 
 CAT_LABELS = {
-    "temp_files": "临时文件",
+    "temp_files": "疑似临时文件",
     "empty_items": "空文件/空文件夹",
     "installer_leftovers": "安装包残留",
     "organize": "整理移动",
-    "garbled_files": "乱码（高危）",
-    "duplicate_folders": "重复文件夹（高危）",
+    "garbled_files": "疑似文件名乱码（高危）",
+    "duplicate_folders": "疑似重复文件夹（高危）",
     "uncertain_exe": "不确定程序（高危）",
 }
 
@@ -236,7 +236,7 @@ def confirm_plan_dialog(
             item["path"],
             item.get("reason", ""),
         ),
-        banner_text="默认已勾选“临时文件”和“空文件/空文件夹”；“安装包残留”默认不勾选，请确认软件已装好后再勾。",
+        banner_text="默认已勾选“疑似临时文件”和“空文件/空文件夹”；“安装包残留”默认不勾选，请确认软件已装好后再勾。",
         buttons=[
             ("全部取消", lambda ids: [set_row_checked(i, False) for i in ids]),
             (
@@ -279,7 +279,7 @@ def confirm_plan_dialog(
             gid = item.get("group_id", "")
             gsz = item.get("group_size", 0)
             mtime = item.get("mtime", "")
-            return f"[{gid} 共{gsz}份，至少留1份] 修改时间 {mtime}"
+            return f"[{gid} 共{gsz}份，至少留1份] 仅文件名+大小清单相同，未核对文件内容 | 修改时间 {mtime}"
         return item.get("reason", "")
 
     make_tab(

@@ -93,8 +93,9 @@ def test_duplicate_guardrail_move_collision_and_undo():
             dup.mkdir()
             (dup / "a.txt").write_text("same")
 
-        # 顶层脚本 + 预先放一个同名目标文件测试防覆盖
+        # 顶层脚本 + 顶层已知类型文档 + 未知后缀文件（未知后缀不应被移动）
         (downloads / "helper.py").write_text("new-script")
+        (desktop / "notes.txt").write_text("notes")
         (desktop / "mystery.xyz").write_text("xyz")
         today_dir = downloads / f"待整理_{date.today():%Y-%m-%d}" / "代码脚本"
         today_dir.mkdir(parents=True)
@@ -129,15 +130,16 @@ def test_duplicate_guardrail_move_collision_and_undo():
             selected, dup_groups, res["roots"], log_dir, dry_run=False, recycle_fn=fake_recycle
         )
         assert report["summary"]["deleted"] == 2  # junk.tmp + 1 份重复文件夹
-        assert report["summary"]["moved"] == 2    # helper.py + mystery.xyz
+        assert report["summary"]["moved"] == 2    # helper.py + notes.txt
         assert len(trashed) == 2
         assert "log_path" in report
 
-        # 重名防覆盖验证：原有 helper.py 完好，新移过去的叫 helper (1).py
+        # 重名防覆盖验证：原有 helper.py 完好，新移过去的叫 helper (1).py；未知后缀 mystery.xyz 原地不动
         assert (today_dir / "helper.py").read_text() == "existing-do-not-overwrite"
         assert (today_dir / "helper (1).py").read_text() == "new-script"
         assert not (downloads / "helper.py").exists()
-        assert not (desktop / "mystery.xyz").exists()
+        assert not (desktop / "notes.txt").exists()
+        assert (desktop / "mystery.xyz").read_text() == "xyz"
 
         # undo 演练模式不动文件
         log_path = Path(report["log_path"])
@@ -150,6 +152,7 @@ def test_duplicate_guardrail_move_collision_and_undo():
         assert real_undo["restored"] == 2
         assert real_undo["recycled_in_log"] == 2
         assert (downloads / "helper.py").read_text() == "new-script"
+        assert (desktop / "notes.txt").read_text() == "notes"
         assert (desktop / "mystery.xyz").read_text() == "xyz"
         assert (today_dir / "helper.py").read_text() == "existing-do-not-overwrite"
         assert not (desktop / f"待整理_{date.today():%Y-%m-%d}").exists()
