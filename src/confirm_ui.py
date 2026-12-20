@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import json
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from actions import HIGH_RISK_CATEGORIES, VERSION, validate_duplicate_selection
 
@@ -381,3 +382,169 @@ def show_result_dialog(report: dict) -> None:
         lines.append("（整理移动的文件可用 undo 命令按此日志一键还原；删除项可在 Windows 回收站还原）")
     messagebox.showinfo(f"Scavenger v{VERSION} — 执行完成", "\n".join(lines), parent=win)
     win.destroy()
+
+
+_REMNANT_CAT_LABELS = {
+    "filesystem": "文件与目录",
+    "registry": "注册表",
+    "appx": "隐藏应用包",
+    "process": "运行进程",
+    "service": "系统服务",
+    "task": "计划任务",
+    "locked_file": "文件占用",
+}
+
+
+def show_remnant_report_dialog(result: dict) -> None:
+    """弹出只读软件卸载残留报告窗口（不支持删除/修改，仅展示与导出 JSON）。"""
+    _enable_dpi_awareness()
+
+    win = tk.Tk()
+    win.title(f"Scavenger v{VERSION} — 软件残留扫描报告（只读）")
+    win.geometry("1100x680")
+    win.minsize(860, 520)
+
+    style = ttk.Style(win)
+    try:
+        style.theme_use("vista" if os.name == "nt" else "clam")
+    except tk.TclError:
+        pass
+
+    s = result.get("summary", {})
+    terms_txt = ", ".join(result.get("terms", []))
+    total_mb = s.get("total_bytes", 0) / 1024 / 1024
+
+    header = ttk.Frame(win, padding=(14, 10, 14, 6))
+    header.pack(fill=tk.X)
+    ttk.Label(
+        header,
+        text=f"Scavenger v{VERSION} — 软件卸载残留扫描报告：{result.get('keyword', '')}",
+        font=("Microsoft YaHei UI", 13, "bold"),
+    ).pack(anchor=tk.W)
+    ttk.Label(
+        header,
+        text=(
+            f"搜索词：{terms_txt}  |  耗时：{result.get('elapsed_sec', 0):.2f}s  |  "
+            f"共 {s.get('total_findings', 0)} 项  |  逻辑大小：{total_mb:.2f} MB  |  "
+            f"需管理员：{s.get('admin_count', 0)} 项  |  占用：{s.get('locked_count', 0)} 项"
+        ),
+        foreground="#333333",
+    ).pack(anchor=tk.W, pady=(2, 0))
+    ttk.Label(
+        header,
+        text="只读扫描报告：未删除或修改任何文件、注册表或进程",
+        foreground="#1b5e20",
+        font=("Microsoft YaHei UI", 9, "bold"),
+    ).pack(anchor=tk.W, pady=(2, 0))
+
+    warnings = result.get("warnings") or []
+    if warnings:
+        tk.Label(
+            header,
+            text="\n".join(f"⚠ {w}" for w in warnings),
+            fg="#b00020",
+            anchor="w",
+            justify="left",
+            wraplength=1040,
+            font=("Microsoft YaHei UI", 9),
+        ).pack(fill=tk.X, pady=(4, 0))
+
+    notebook = ttk.Notebook(win)
+    notebook.pack(fill=tk.BOTH, expand=True, padx=12, pady=6)
+
+    findings = result.get("findings", [])
+
+    def _status_text(item: dict) -> str:
+        tags: list[str] = []
+        if item.get("requires_admin"):
+            tags.append("需管理员")
+        locks = item.get("locked_by") or []
+        if locks or item.get("category") == "locked_file":
+            tags.append("被进程占用")
+        return " | ".join(tags) if tags else "只读"
+
+    def _add_report_tab(title: str, items: list[dict]) -> None:
+        frame = ttk.Frame(notebook, padding=8)
+        notebook.add(frame, text=f"{title} ({len(items)})")
+
+        columns = [
+            ("cat", "类别", 105, "w"),
+            ("status", "状态 / 权限", 130, "center"),
+            ("size", "大小", 85, "e"),
+            ("path", "路径 / 键位", 420, "w"),
+            ("detail", "说明 / 占用进程", 330, "w"),
+        ]
+        tree = ttk.Treeview(frame, columns=[c[0] for c in columns], show="headings", selectmode="browse")
+        for cid, heading, width, anchor in columns:
+            tree.heading(cid, text=heading)
+            tree.column(cid, width=width, anchor=anchor, stretch=(cid in ("path", "detail")))
+
+        ybar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=tree.yview)
+        xbar = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=tree.xview)
+        tree.configure(yscrollcommand=ybar.set, xscrollcommand=xbar.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        ybar.grid(row=0, column=1, sticky="ns")
+        xbar.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+
+        for item in items:
+            detail = item.get("detail", "")
+            locks = item.get("locked_by") or []
+            if locks and item.get("category") != "locked_file":
+                lock_txt = ", ".join(f"{lk['name']}(PID {lk['pid']})" for lk in locks)
+                detail = f"[被占用: {lock_txt}] {detail}"
+            tree.insert(
+                "",
+                tk.END,
+                values=(
+                    _REMNANT_CAT_LABELS.get(item.get("category", ""), item.get("category", "")),
+                    _status_text(item),
+                    _fmt_size(int(item.get("size", 0))),
+                    item.get("path", ""),
+                    detail,
+                ),
+            )
+
+    _add_report_tab("全部残留", findings)
+    _add_report_tab("文件与目录", [f for f in findings if f.get("category") == "filesystem"])
+    _add_report_tab("注册表", [f for f in findings if f.get("category") == "registry"])
+    _add_report_tab(
+        "应用包与后台",
+        [f for f in findings if f.get("category") in ("appx", "process", "service", "task")],
+    )
+    _add_report_tab(
+        "占用诊断",
+        [f for f in findings if f.get("category") == "locked_file" or (f.get("locked_by") or [])],
+    )
+
+    footer = ttk.Frame(win, padding=(14, 8, 14, 12))
+    footer.pack(fill=tk.X)
+    ttk.Label(
+        footer,
+        text="提示：本窗口仅用于排查与核对，不会执行删除或修改。",
+        foreground="#666666",
+    ).pack(side=tk.LEFT)
+
+    def on_export() -> None:
+        default_name = f"remnant_{result.get('keyword', 'report')}.json"
+        dest = filedialog.asksaveasfilename(
+            title="导出残留扫描 JSON 报告",
+            defaultextension=".json",
+            initialfile=default_name,
+            filetypes=[("JSON 文件", "*.json"), ("所有文件", "*.*")],
+            parent=win,
+        )
+        if not dest:
+            return
+        try:
+            with open(dest, "w", encoding="utf-8") as fh:
+                json.dump(result, fh, ensure_ascii=False, indent=2)
+            messagebox.showinfo("导出成功", f"报告已保存到：\n{dest}", parent=win)
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc), parent=win)
+
+    ttk.Button(footer, text="关闭", command=win.destroy).pack(side=tk.RIGHT, padx=(8, 0))
+    ttk.Button(footer, text="导出 JSON 报告...", command=on_export).pack(side=tk.RIGHT)
+
+    win.mainloop()

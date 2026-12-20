@@ -1,4 +1,4 @@
-"""Scavenger v0.6.4 执行模块：进 Windows 回收站、安全移动（防重名）、操作日志与撤销。
+"""Scavenger v0.7.0 执行模块：进 Windows 回收站、安全移动（防重名）、操作日志与撤销。
 
 安全铁律：
   * 绝不调用 os.remove / os.unlink / shutil.rmtree 永久删除任何文件。
@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-VERSION = "0.6.4"
+VERSION = "0.7.0"
 
 # Windows SHFileOperationW 常量
 FO_DELETE = 3

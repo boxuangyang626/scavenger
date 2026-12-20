@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.7.0 — 2026-12-20（软件卸载残留探针·只读版）
+
+- **新增 `src/remnant_scan.py`（纯标准库，100% 只读）**：按软件关键词定点排查五类底层残留：
+  1. **文件系统残留**：定点扫描 `AppData` / `Local` / `Packages` / `Programs` / `ProgramData` / `Program Files` / 开始菜单 / 桌面下载 / 各盘根目录及非系统盘一层子目录，支持父目录去重、大小统计上限与管理员权限标记。
+  2. **Windows 注册表残留（`winreg` 只读）**：覆盖 64/32 位视图的 `Software`（含未匹配兄弟子键防误删警告）、`Uninstall`、开机自启（`Run` / `RunOnce` / `StartupApproved`）、右键菜单/侧边栏 `NameSpace`、ProgID/协议、定向 `{GUID}` CLSID / TypeLib / AppID 追踪（不遍历整个 `HKLM\SOFTWARE\Classes\CLSID`）、被劫持的 `FileExts\*\UserChoice` 打开方式、`OpenWithList` 与浏览器 `NativeMessagingHosts`。
+  3. **隐藏 Windows 应用包（MSIX）**：通过固定 PowerShell 查询 `Get-AppxPackage` 并在 Python 侧过滤，杜绝命令注入。
+  4. **后台驻留**：统一查询进程（自动排除自身与 `cleaner.py`/`remnant_scan.py`）、Windows 服务与计划任务。
+  5. **DLL 文件占用溯源**：对发现的残留 DLL（含定向 CLSID 指向的 `InprocServer32` DLL）调用 `tasklist /m` 解析占用进程与 PID，直接标注“被哪个进程锁住”。
+- **新增 `remnant` 子命令与安全护栏**：`python src/cleaner.py remnant <关键词> [--exact] [--extra-roots ...] [--report out.json] [--gui] [--skip-runtime] [--skip-appx] [--skip-locks]`；自动拒绝过短关键词（英文 < 3 字符、中文 < 2 字符）及系统/代理核心关键词。
+- **新增只读可视化报告窗口**：`src/confirm_ui.py` 新增 `show_remnant_report_dialog()`，分「全部残留 / 文件与目录 / 注册表 / 应用包与后台 / 占用诊断」五页展示，支持导出 JSON 报告，不包含任何删除或修改按钮。
+- **规则外置**：`rules.json` 版本升至 `0.7.0`，新增 `remnant_scan` 配置段（最小长度、受保护关键词、常见软件别名表、跳过目录、大小统计上限）。
+- **测试扩充**：新增 `tests/test_remnant.py`（全内存 mock 与临时目录，零真实系统改动），覆盖关键词校验/别名、文件系统隔离去重、注册表 mock 与兄弟键警告、AppX/后台/DLL 占用解析、CLI 安全拒绝与只读报告、以及 GUI 接口符号检查。
+
 ## v0.6.4 — 2026-12-20（降低分类误报）
 
 - **收窄临时文件规则**：`rules.json` 中 `temp_files.extensions` 移除 `.bak`、`.log`、`.dmp`，仅保留 `.tmp`、`.cache`；`name_prefixes` 移除 `~$`；显示名称改为「疑似临时文件」，降低默认勾选下的误删风险。

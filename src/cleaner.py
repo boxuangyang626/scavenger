@@ -1,16 +1,18 @@
-"""Scavenger（文件清道夫）— v0.6.4
+"""Scavenger（文件清道夫）— v0.7.0
 
-支持三种子命令：
-  * scan  ：只扫描，不删除、不移动，列出五类候选 + 整理建议。
-  * clean ：扫描后弹出确认清单窗口，确认后再把选中垃圾移入 Windows 回收站、
-            把选中整理项移到 待整理_YYYY-MM-DD/<家>/，并写操作日志。
-            加 --dry-run 可只演练不真动。
-  * undo  ：按操作日志把“整理移动”的文件一键移回原位。
+支持四种子命令：
+  * scan    ：只扫描，不删除、不移动，列出候选垃圾 + 整理建议。
+  * clean   ：扫描后弹出确认清单窗口，确认后再把选中垃圾移入 Windows 回收站、
+              把选中整理项移到 待整理_YYYY-MM-DD/<家>/，并写操作日志。
+              加 --dry-run 可只演练不真动。
+  * undo    ：按操作日志把“整理移动”的文件一键移回原位。
+  * remnant ：按软件关键词定点扫描卸载残留（只读：目录/注册表/应用包/后台/DLL 占用）。
 
 用法：
     python src/cleaner.py scan [--roots <桌面> <下载>] [--report report.json]
     python src/cleaner.py clean [--roots <桌面> <下载>] [--dry-run]
     python src/cleaner.py undo [logs/run_YYYY-MM-DD_HHMMSS.json] [--dry-run]
+    python src/cleaner.py remnant <关键词> [--exact] [--report report.json] [--gui]
 
 安全护栏：
   * 拒绝扫描系统盘根目录、C:\\Windows、用户主目录本身。
@@ -525,9 +527,42 @@ def _cmd_undo(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_remnant(args: argparse.Namespace) -> int:
+    from remnant_scan import format_remnant_report, scan_remnants, validate_keyword
+
+    rules = load_rules(args.rules)
+    rem_rules = rules.get("remnant_scan", {})
+    ok, err = validate_keyword(args.keyword, rem_rules)
+    if not ok:
+        print(f"拒绝扫描：{err}", file=sys.stderr)
+        return 2
+
+    result = scan_remnants(
+        args.keyword,
+        rules,
+        exact=args.exact,
+        extra_roots=args.extra_roots,
+        skip_runtime=args.skip_runtime,
+        skip_appx=args.skip_appx,
+        skip_locks=args.skip_locks,
+    )
+    print(format_remnant_report(result))
+
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as fh:
+            json.dump(result, fh, ensure_ascii=False, indent=2)
+        print(f"报告已存到：{args.report}")
+
+    if args.gui:
+        from confirm_ui import show_remnant_report_dialog
+
+        show_remnant_report_dialog(result)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description=f"文件清道夫 v{VERSION}：先扫描、弹窗确认后再清理（进回收站）与整理。"
+        description=f"文件清道夫 v{VERSION}：先扫描、弹窗确认后再清理（进回收站）与整理；支持软件卸载残留只读探针。"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -553,6 +588,18 @@ def main(argv: list[str] | None = None) -> int:
     undo_p.add_argument("--log-dir", type=Path, default=DEFAULT_LOG_DIR,
                         help="日志目录（未指定具体文件时从此目录找最新日志）")
 
+    rem_p = sub.add_parser("remnant", help="按软件关键词定点扫描卸载残留（只读，不动任何文件或注册表）")
+    rem_p.add_argument("keyword", type=str, help="要排查的软件关键词（如 adspower、baidu）")
+    rem_p.add_argument("--exact", action="store_true", help="关闭别名扩展，仅匹配输入关键词本身")
+    rem_p.add_argument("--extra-roots", nargs="*", type=Path, default=None,
+                       help="额外追加扫描的自定义目录")
+    rem_p.add_argument("--report", type=Path, default=None, help="把 JSON 报告存到这个文件")
+    rem_p.add_argument("--gui", action="store_true", help="打开只读可视化报告窗口")
+    rem_p.add_argument("--rules", type=Path, default=RULES_PATH, help="规则文件路径")
+    rem_p.add_argument("--skip-runtime", action="store_true", help="跳过进程/服务/计划任务探测")
+    rem_p.add_argument("--skip-appx", action="store_true", help="跳过隐藏 Windows 应用包探测")
+    rem_p.add_argument("--skip-locks", action="store_true", help="跳过 DLL 占用溯源探测")
+
     args = parser.parse_args(argv)
     if args.cmd == "scan":
         return _cmd_scan(args)
@@ -560,6 +607,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_clean(args)
     if args.cmd == "undo":
         return _cmd_undo(args)
+    if args.cmd == "remnant":
+        return _cmd_remnant(args)
     return 0
 
 

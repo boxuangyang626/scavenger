@@ -2,14 +2,15 @@
   <img src="assets/scavenger-icon.png" alt="Scavenger Icon" width="128" />
 </p>
 
-# Scavenger（文件清道夫）— v0.6.4
-Scavenger is a safety-first Windows file cleanup and organizing tool, written in pure Python (standard library only, zero dependencies). It finds installer leftovers, garbled filenames, temp files, empty items, duplicate folders, and unknown executables — then shows everything in a confirmation dialog before touching a single file. Deletions go to the Windows Recycle Bin (never permanent), organizing moves can be undone, high-risk items are never pre-checked, and portable apps are protected. Built for the clutter Chinese Windows users actually have: WeChat/QQ caches, mojibake filenames, and messy Desktop/Downloads folders.
+# Scavenger（文件清道夫）— v0.7.0
+Scavenger is a safety-first Windows file cleanup and organizing tool, written in pure Python (standard library only, zero dependencies). It finds installer leftovers, garbled filenames, temp files, empty items, duplicate folders, and unknown executables — then shows everything in a confirmation dialog before touching a single file. Deletions go to the Windows Recycle Bin (never permanent), organizing moves can be undone, high-risk items are never pre-checked, and portable apps are protected. Since v0.7.0, it also includes a read-only targeted software remnant probe (`remnant`) covering filesystem dirs, Windows Registry (via `winreg`), hidden MSIX/AppX packages, running processes/services/tasks, and locked DLL attribution (`tasklist /m`).
 
 Windows 下的本地文件清理与整理工具，纯 Python 标准库实现，零第三方依赖。
 
-它同时完成两件事：
+它同时完成三件事：
 1. **筛选候选垃圾与可疑程序**：识别五类常见候选冗余项（安装包残留、疑似文件名乱码、疑似临时文件、空文件/空文件夹、疑似重复文件夹）以及无法确定性质的独立 `.exe`（`uncertain_exe`），在确认窗口中勾选后移入 **Windows 回收站**。
 2. **整理散落或放错位置的文件**：把桌面/下载顶层已知类型的散落文件、放错分类文件夹的文件按扩展名归类到 `待整理_YYYY-MM-DD/<家>/`（未知扩展名不进整理），并记录操作日志以支持 `undo` 一键移回原位。
+3. **软件卸载残留定点探针（只读版）**：输入软件关键词（如 `adspower`、`baidu`），定点排查普通卸载清不掉的文件目录、注册表（`winreg` 只读）、隐藏 MSIX 应用包、后台进程/服务/计划任务以及被占用 DLL 的锁进程，不修改或删除任何内容。
 
 ---
 
@@ -67,17 +68,24 @@ python src/cleaner.py clean --roots D:\SomeFolder
 # 4. 撤销整理（按操作日志把整理移动的文件移回原位；默认取 logs/ 最新日志）
 python src/cleaner.py undo --dry-run
 python src/cleaner.py undo
+
+# 5. 软件卸载残留定点探针（100% 只读：目录 / 注册表 / 隐藏应用包 / 后台 / DLL 占用）
+python src/cleaner.py remnant adspower
+python src/cleaner.py remnant baidu --report baidu_remnant.json
+python src/cleaner.py remnant baidu --exact          # 关闭别名扩展，仅匹配关键词本身
+python src/cleaner.py remnant adspower --gui         # 打开只读可视化报告窗口（可导出 JSON）
 ```
 
-> 说明：`undo` 负责把整理移动的文件还原到原路径；已移入 Windows 回收站的文件可在系统桌面“回收站”中右键还原。
+> 说明：`undo` 负责把整理移动的文件还原到原路径；已移入 Windows 回收站的文件可在系统桌面“回收站”中右键还原。`remnant` 为纯只读排查命令：自动拒绝过短关键词（英文 < 3 字符、中文 < 2 字符）及系统/代理核心关键词，绝不拼接用户输入到 PowerShell，也不遍历 `HKLM\SOFTWARE\Classes\CLSID` 全树。
 
 ### 运行本地测试
 
-全部测试用例均在临时目录中运行，不会接触用户真实文件或系统回收站：
+全部测试用例均在临时目录与内存 mock 中运行，不会接触用户真实文件、注册表或系统回收站：
 
 ```bash
 python tests/test_scan.py
 python tests/test_actions.py
+python tests/test_remnant.py
 ```
 
 ---
@@ -90,6 +98,7 @@ python tests/test_actions.py
 - `homes`：按扩展名划分 7 个整理去向（`图片`、`文档`、`安装包`、`压缩包`、`视频`、`音频`、`代码脚本`；注意 `.exe` 不在其中）。
 - `organize`：控制整理目录命名模板、忽略整理扩展名（`.lnk`、`.url`、`.exe`）及顶层散落收集策略。
 - `whitelist`：控制扫描跳过的系统目录、代码缓存目录、聊天软件目录及关键系统文件名。
+- `remnant_scan`：控制软件卸载残留探针的最小关键词长度、受保护系统/代理关键词、常见软件别名表（如 `baidu` 自动扩展 `yunshell`/`yunguanjia` 等）、非系统盘跳过子目录与目录大小统计上限。
 
 ---
 
@@ -100,18 +109,20 @@ scavenger/
 ├── LICENSE             # MIT 开源协议
 ├── README.md           # 项目说明文档
 ├── CHANGELOG.md        # 版本更新记录
-├── rules.json          # 外置分类、整理与白名单规则
+├── rules.json          # 外置分类、整理、白名单与残留探针规则
 ├── .gitignore          # Git 忽略配置
 ├── assets/
 │   ├── scavenger-icon.png  # 高清透明 PNG 图标（1024×1024）
 │   └── scavenger.ico       # Windows 多分辨率 ICO 图标
 ├── src/
-│   ├── cleaner.py      # 命令行入口（scan / clean / undo）与扫描逻辑
+│   ├── cleaner.py      # 命令行入口（scan / clean / undo / remnant）与扫描逻辑
+│   ├── remnant_scan.py # 软件卸载残留定点探针（只读：目录/注册表/应用包/后台/DLL 占用）
 │   ├── actions.py      # 计划构建、护栏校验、Windows 回收站、安全移动与 undo
-│   └── confirm_ui.py   # tkinter 三标签页确认弹窗与高危二次确认
+│   └── confirm_ui.py   # tkinter 三标签页确认弹窗、高危二次确认与残留只读报告窗口
 └── tests/
     ├── test_scan.py    # 扫描分类、便携软件与系统文件保护测试
-    └── test_actions.py # 优先级、重复组护栏、防覆盖移动与 undo 测试
+    ├── test_actions.py # 优先级、重复组护栏、防覆盖移动与 undo 测试
+    └── test_remnant.py # 残留探针关键词校验、文件系统/注册表 mock、解析与只读 CLI 测试
 ```
 
 ---

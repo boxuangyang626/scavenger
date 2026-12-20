@@ -1,5 +1,5 @@
 {
-  "version": "0.6.4",
+  "version": "0.7.0",
   "note": "规则参数与代码分离：已有分类内增删扩展名/关键词/白名单改这个文件即可；新增判定逻辑需改 src/cleaner.py。思路借鉴 BleachBit 的 CleanerML，规则是自己写的。",
   "scan_roots_default": [
     "Desktop",
@@ -255,5 +255,110 @@
       "bootnxt"
     ],
     "note": "系统目录、Windows 根目录系统文件（如 pagefile.sys/hiberfil.sys/bootTel.dat）、应用商店目录（WindowsApps/WpSystem）、代码缓存目录、微信/QQ 聊天记录等默认不碰。扫描根目录本身也不能是系统盘根目录、C:\\Windows 或用户主目录。"
+  },
+  "remnant_scan": {
+    "min_keyword_length": 3,
+    "protected_keywords": [
+      "windows",
+      "microsoft",
+      "system32",
+      "syswow64",
+      "explorer",
+      "winlogon",
+      "defender",
+      "antigravity",
+      "wireguard",
+      "clash",
+      "mihomo",
+      "v2ray",
+      "sing-box",
+      "shadowsocks",
+      "tailscale"
+    ],
+    "aliases": {
+      "baidu": [
+        "baidu",
+        "baidunetdisk",
+        "baiduyun",
+        "yunguanjia",
+        "yunkernel",
+        "yunshell",
+        "yundetect",
+        "bdnetdisk",
+        "百度网盘"
+      ],
+      "baidunetdisk": [
+        "baidunetdisk",
+        "baiduyun",
+        "yunguanjia",
+        "yunkernel",
+        "yunshell",
+        "yundetect",
+        "bdnetdisk",
+        "百度网盘"
+      ],
+      "adspower": [
+        "adspower",
+        "adspower_global"
+      ],
+      "360": [
+        "360safe",
+        "360sd",
+        "360tray",
+        "360browser",
+        "360wp",
+        "qihoo"
+      ],
+      "kingsoft": [
+        "kingsoft",
+        "kduba",
+        "duba",
+        "krecycle",
+        "kis",
+        "金山毒霸"
+      ],
+      "ludashi": [
+        "ludashi",
+        "computerz",
+        "鲁大师"
+      ],
+      "qqpcmgr": [
+        "qqpcmgr",
+        "电脑管家"
+      ],
+      "quark": [
+        "quark",
+        "quarkupdater",
+        "夸克"
+      ]
+    },
+    "skip_drive_subdirs": [
+      "Windows",
+      "Program Files",
+      "Program Files (x86)",
+      "ProgramData",
+      "System Volume Information",
+      "$RECYCLE.BIN",
+      "WindowsApps",
+      "WpSystem",
+      "Recovery",
+      "PerfLogs",
+      "Users",
+      "OneDrive",
+      "OneDriveTemp",
+      "DeliveryOptimization",
+      "WUDownloadCache",
+      "Temp",
+      "WSL",
+      "VirtualBox-VM",
+      "XboxGames",
+      ".git",
+      "node_modules",
+      "WeChat Files",
+      "微信文件",
+      "Tencent Files"
+    ],
+    "max_size_walk_files": 5000,
+    "note": "软件卸载残留定点探针（只读版）：仅根据用户指定的软件关键词（含可选别名扩展）定点扫描目录、注册表、隐藏应用包、后台进程/服务/计划任务与 DLL 占用，绝不修改或删除任何文件、注册表或进程；核心系统与代理关键词受硬保护禁止扫描。"
   }
 }
