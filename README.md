@@ -2,8 +2,8 @@
   <img src="assets/scavenger-icon.png" alt="Scavenger Icon" width="128" />
 </p>
 
-# Scavenger（文件清道夫）— v0.7.0
-Scavenger is a safety-first Windows file cleanup and organizing tool, written in pure Python (standard library only, zero dependencies). It finds installer leftovers, garbled filenames, temp files, empty items, duplicate folders, and unknown executables — then shows everything in a confirmation dialog before touching a single file. Deletions go to the Windows Recycle Bin (never permanent), organizing moves can be undone, high-risk items are never pre-checked, and portable apps are protected. Since v0.7.0, it also includes a read-only targeted software remnant probe (`remnant`) covering filesystem dirs, Windows Registry (via `winreg`), hidden MSIX/AppX packages, running processes/services/tasks, and locked DLL attribution (`tasklist /m`).
+# Scavenger（文件清道夫）— v0.8.0
+Scavenger is a safety-first Windows file cleanup and organizing tool, written in pure Python (standard library only, zero dependencies). It finds installer leftovers, garbled filenames, temp files, empty items, duplicate folders, unknown executables, and mystery large dirs — then presents them in a three-light decision view (Green: safe temp / Yellow: review & recycle bin only / Red: do not delete by hand, read-only guidance) with a deduplicated Top5 list and denied-directory warnings before touching a single file. Deletions go to the Windows Recycle Bin (never permanent), organizing moves can be undone, and portable apps/projects are protected. It also includes a read-only targeted software remnant probe (`remnant`).
 
 Windows 下的本地文件清理与整理工具，纯 Python 标准库实现，零第三方依赖。
 
@@ -21,6 +21,18 @@ Windows 下的本地文件清理与整理工具，纯 Python 标准库实现，�
 - **高危页二次确认与重复保护**：「高危待确认」标签页包含疑似文件名乱码、疑似重复文件夹与不确定程序，**默认全不勾选且不提供“全选”按钮**；勾选任何高危项执行前都会弹出二次确认框；每组重复文件夹在弹窗前端与执行后端均强制至少保留 1 份，禁止全部删除。
 - **系统目录与关键文件硬保护**：拒绝扫描盘符根目录、`C:\Windows`、用户主目录本身；扫描阶段跳过 `rules.json` 中的系统/开发/聊天白名单目录及关键系统文件；执行阶段内置 `HARD_PROTECTED_FILES`（如 `pagefile.sys`、`hiberfil.sys`、`swapfile.sys`、`bootTel.dat`、`DumpStack.log.tmp`、`bootmgr`、`bootnxt`）硬护栏，绝不删除或移动。
 - **可还原、不覆盖、不自动静默删除**：删除一律调用 Windows 原生 `SHFileOperationW`（`FO_DELETE` + `FOF_ALLOWUNDO`）移入系统回收站，绝不调用永久删除接口；整理移动遇重名自动改名为 `文件名 (1).ext`，绝不覆盖已有文件；便携/绿色软件及独立软件目录内的卸载程序直接跳过保护，`.exe` 绝不进入默认勾选的整理列表；工具完全离线运行，无联网行为。
+
+---
+
+## 三灯决策视图（v0.8.0）
+
+| 灯色 | 含义 | 包含项 | 默认勾选 | 动作与护栏 |
+| :--- | :--- | :--- | :--- | :--- |
+| 🟢 绿灯 | 可放心清 | 纯临时/缓存类（`.tmp`、`.cache`；排除项目目录、`.git`、`node_modules`、便携软件目录） | 是 | 移入回收站；标「约」预估释放与需关闭进程提示 |
+| 🟡 黄灯 | 需你判断 | 疑似重复文件夹、乱码、空文件/空文件夹、整理移动、无配套安装包、神秘大目录 | **否（无全选）** | 删项仅移入回收站（绝不直接删），整理可 `undo`；重复组至少留 1 份，高危二次确认 |
+| 🔴 红灯 | 别手删 | `uncertain_exe`、便携软件目录、带配套文件的安装包 | 只读无勾选 | 无删除按钮与删除动作，仅展示原因与正规处置步骤 |
+
+顶部同步提供 **Top5 大户榜**（按路径去重后的逻辑大小，非预计释放空间）以及无权限遗漏目录的 **denied 提示**（「以下目录没读全，可能遗漏」）。
 
 ---
 
@@ -86,6 +98,7 @@ python src/cleaner.py remnant adspower --gui         # 打开只读可视化报�
 python tests/test_scan.py
 python tests/test_actions.py
 python tests/test_remnant.py
+python tests/test_triage.py
 ```
 
 ---
@@ -116,13 +129,15 @@ scavenger/
 │   └── scavenger.ico       # Windows 多分辨率 ICO 图标
 ├── src/
 │   ├── cleaner.py      # 命令行入口（scan / clean / undo / remnant）与扫描逻辑
+│   ├── triage.py       # 三灯决策分级、Top5 去重榜与神秘大目录归属推断（只读）
 │   ├── remnant_scan.py # 软件卸载残留定点探针（只读：目录/注册表/应用包/后台/DLL 占用）
 │   ├── actions.py      # 计划构建、护栏校验、Windows 回收站、安全移动与 undo
-│   └── confirm_ui.py   # tkinter 三标签页确认弹窗、高危二次确认与残留只读报告窗口
+│   └── confirm_ui.py   # tkinter 三灯决策确认弹窗、高危二次确认与残留只读报告窗口
 └── tests/
     ├── test_scan.py    # 扫描分类、便携软件与系统文件保护测试
     ├── test_actions.py # 优先级、重复组护栏、防覆盖移动与 undo 测试
-    └── test_remnant.py # 残留探针关键词校验、文件系统/注册表 mock、解析与只读 CLI 测试
+    ├── test_remnant.py # 残留探针关键词校验、文件系统/注册表 mock、解析与只读 CLI 测试
+    └── test_triage.py  # 三灯分级、Top5 去重、denied 遗漏提示与神秘目录归属测试
 ```
 
 ---

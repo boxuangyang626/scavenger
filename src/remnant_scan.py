@@ -1,4 +1,4 @@
-"""Scavenger v0.7.0 — 软件卸载残留定点探针（只读版）。
+"""Scavenger v0.8.0 — 软件卸载残留定点探针（只读版）。
 
 纯 Python 标准库实现，零第三方依赖。根据用户指定的软件关键词，定点扫描：
   1. 文件系统残留（AppData / Local / Packages / Programs / ProgramData / Program Files / 开始菜单 / 桌面下载 / 各盘根目录及非系统盘一层子目录）

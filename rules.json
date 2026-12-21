@@ -1,5 +1,5 @@
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "note": "规则参数与代码分离：已有分类内增删扩展名/关键词/白名单改这个文件即可；新增判定逻辑需改 src/cleaner.py。思路借鉴 BleachBit 的 CleanerML，规则是自己写的。",
   "scan_roots_default": [
     "Desktop",
@@ -360,5 +360,74 @@
     ],
     "max_size_walk_files": 5000,
     "note": "软件卸载残留定点探针（只读版）：仅根据用户指定的软件关键词（含可选别名扩展）定点扫描目录、注册表、隐藏应用包、后台进程/服务/计划任务与 DLL 占用，绝不修改或删除任何文件、注册表或进程；核心系统与代理关键词受硬保护禁止扫描。"
+  },
+  "triage": {
+    "mystery_dir_min_bytes": 1048576,
+    "project_markers": [
+      ".git",
+      "package.json",
+      "pyproject.toml",
+      "Cargo.toml",
+      "go.mod",
+      "pom.xml",
+      "requirements.txt",
+      "composer.json",
+      ".sln"
+    ],
+    "protected_green_dir_names": [
+      ".git",
+      "node_modules",
+      "__pycache__",
+      ".venv",
+      "venv",
+      ".svn",
+      ".hg"
+    ],
+    "process_hints": {
+      "chrome": "Chrome 浏览器",
+      "edge": "Microsoft Edge 浏览器",
+      "firefox": "Firefox 浏览器",
+      "wechat": "微信",
+      "qq": "QQ",
+      "code": "VS Code",
+      "wps": "WPS Office",
+      "office": "Microsoft Office",
+      "steam": "Steam",
+      "adobe": "Adobe 相关程序",
+      "baidu": "百度网盘",
+      "quark": "夸克网盘",
+      "dingtalk": "钉钉",
+      "feishu": "飞书"
+    },
+    "known_app_hints": {
+      "wechat": "微信",
+      "weixin": "微信",
+      "qq": "QQ / 腾讯软件",
+      "tencent": "QQ / 腾讯软件",
+      "chrome": "Google Chrome",
+      "chromium": "Google Chrome",
+      "msedge": "Microsoft Edge",
+      "edge": "Microsoft Edge",
+      "vscode": "VS Code",
+      "code": "VS Code",
+      "steam": "Steam",
+      "adobe": "Adobe",
+      "wps": "WPS Office",
+      "kingsoft": "WPS Office",
+      "baidu": "百度网盘",
+      "baidunetdisk": "百度网盘",
+      "quark": "夸克",
+      "nvidia": "NVIDIA 驱动/软件",
+      "intel": "Intel 软件",
+      "amd": "AMD 软件",
+      "python": "Python",
+      "java": "Java",
+      "jre": "Java",
+      "jdk": "Java",
+      "telegram": "Telegram",
+      "discord": "Discord",
+      "obs": "OBS Studio"
+    },
+    "note": "三灯决策视图配置：神秘大目录阈值、项目目录标记、禁止进绿灯的受保护目录名、清理前需关闭的进程提示与常见应用归属线索。"
   }
 }

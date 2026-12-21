@@ -1,4 +1,4 @@
-"""Scavenger（文件清道夫）— v0.7.0
+"""Scavenger（文件清道夫）— v0.8.0
 
 支持四种子命令：
   * scan    ：只扫描，不删除、不移动，列出候选垃圾 + 整理建议。
@@ -35,7 +35,13 @@ SRC_DIR = Path(__file__).resolve().parent
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from actions import VERSION, build_plan, execute_plan, undo_log
+from actions import VERSION, build_plan, execute_plan, norm_path, undo_log
+from triage import (
+    build_triage,
+    format_triage_cli,
+    infer_mystery_dir_owner,
+    is_mystery_dir_name,
+)
 
 HERE = SRC_DIR.parent
 RULES_PATH = HERE / "rules.json"
@@ -249,6 +255,12 @@ def scan(roots: list[Path], rules: dict) -> dict:
     collect_root_files = org_rule.get("collect_root_files", True)
     whitelist_dirs = {d.lower() for d in rules["whitelist"]["dir_names"]}
     whitelist_files = {n.lower() for n in rules["whitelist"].get("file_names", [])}
+    triage_cfg = rules.get("triage", {})
+    project_markers = {m.lower() for m in triage_cfg.get("project_markers", [".git", "package.json", "pyproject.toml"])}
+    mystery_min_bytes = int(triage_cfg.get("mystery_dir_min_bytes", 1048576))
+    inst_rule = cats["installer_leftovers"]
+    download_dir_names = {d.lower() for d in inst_rule.get("download_dir_names", ["downloads", "下载"])}
+    loose_dir_names = {d.lower() for d in inst_rule.get("loose_dir_names", ["desktop", "桌面"])}
     ignore_empty_files = {
         n.lower() for n in cats.get("empty_items", {}).get("ignore_file_names", [])
     }
@@ -257,6 +269,23 @@ def scan(roots: list[Path], rules: dict) -> dict:
     garbled_markers = cats["garbled_files"]["markers"]
     findings: list[dict] = []
     seen_folders: dict[str, list[Path]] = {}
+    denied: list[dict] = []
+    denied_seen: set[str] = set()
+    portable_dirs_map: dict[str, dict] = {}
+    project_dirs_norms: set[str] = set()
+    dir_sizes_by_norm: dict[str, int] = {}
+    mystery_dirs: list[dict] = []
+
+    def _record_denied(path_str: str, err: OSError) -> None:
+        np = norm_path(path_str)
+        if np in denied_seen:
+            return
+        denied_seen.add(np)
+        denied.append({
+            "path": path_str,
+            "error": str(err),
+            "reason": "无权限或无法读取，可能遗漏该目录下内容",
+        })
 
     def whitelisted_dir(p: Path) -> bool:
         return any(part.lower() in whitelist_dirs for part in p.parts)
@@ -270,8 +299,16 @@ def scan(roots: list[Path], rules: dict) -> dict:
         dir_direct_files: dict[Path, list[tuple[str, int]]] = {}
         dir_children: dict[Path, list[Path]] = {}
 
-        for dirpath, dirnames, filenames in os.walk(root):
+        def _on_walk_error(err: OSError, _root: Path = root) -> None:
+            _record_denied(str(err.filename or _root), err)
+
+        for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
             dirpath_p = Path(dirpath)
+            # 在白名单过滤前识别项目目录（避免 .git 被过滤后漏判）
+            if dirpath_p != root:
+                raw_entry_names = {n.lower() for n in dirnames} | {n.lower() for n in filenames}
+                if raw_entry_names & project_markers:
+                    project_dirs_norms.add(norm_path(dirpath_p))
             # 白名单目录：不进去（Windows 下忽略大小写）。
             dirnames[:] = [d for d in dirnames if d.lower() not in whitelist_dirs]
             rel_dir = dirpath_p.relative_to(root) if dirpath_p != root else Path(".")
@@ -298,7 +335,9 @@ def scan(roots: list[Path], rules: dict) -> dict:
                 fp = dirpath_p / name
                 try:
                     size = fp.stat().st_size
-                except OSError:
+                except OSError as exc:
+                    if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) == 5:
+                        _record_denied(str(fp), exc)
                     continue
                 direct_files.append((name, size))
                 suffix = fp.suffix.lower()
@@ -314,12 +353,22 @@ def scan(roots: list[Path], rules: dict) -> dict:
                                      "reason": f"疑似临时文件（{suffix or name}）", "size": size})
                     is_junk = True
                 exe_kind, exe_reason = classify_exe(
-                    fp, root, cats["installer_leftovers"], whitelist_dirs, whitelist_files
+                    fp, root, inst_rule, whitelist_dirs, whitelist_files
                 )
                 if exe_kind == "installer":
+                    parent_lower = dirpath_p.name.lower()
+                    in_indep_dir = (
+                        dirpath_p != root
+                        and parent_lower not in download_dir_names
+                        and parent_lower not in loose_dir_names
+                    )
+                    companion_flag = in_indep_dir and has_companion_files(
+                        dirpath_p, fp.name, inst_rule, whitelist_dirs, whitelist_files
+                    )
                     findings.append({"path": rel, "category": "installer_leftovers",
                                      "reason": exe_reason,
-                                     "size": size})
+                                     "size": size,
+                                     "has_companion": companion_flag})
                     is_junk = True
                 elif exe_kind == "uncertain":
                     findings.append({"path": rel, "category": "uncertain_exe",
@@ -327,8 +376,23 @@ def scan(roots: list[Path], rules: dict) -> dict:
                                      "size": size})
                     is_junk = True
                 elif exe_kind == "portable":
-                    # 便携/绿色软件及独立目录卸载器：既不进清理，也不进整理，直接跳过保护
+                    # 便携/绿色软件及独立目录卸载器：既不进清理，也不进整理，直接跳过保护并记录红灯目录
                     is_junk = True
+                    owner_dir = dirpath_p
+                    if dirpath_p.name.lower() in {"uninstaller", "uninstall"} and dirpath_p.parent != root:
+                        owner_dir = dirpath_p.parent
+                    owner_np = norm_path(owner_dir)
+                    rec = portable_dirs_map.setdefault(
+                        owner_np,
+                        {
+                            "path": str(owner_dir),
+                            "exes": [],
+                            "reason": exe_reason,
+                            "size": 0,
+                        },
+                    )
+                    if fp.name not in rec["exes"]:
+                        rec["exes"].append(fp.name)
                 if is_garbled(name, garbled_markers):
                     findings.append({"path": rel, "category": "garbled_files",
                                      "reason": "文件名乱码，只进待确认清单，宁可漏掉也不错删",
@@ -359,14 +423,19 @@ def scan(roots: list[Path], rules: dict) -> dict:
 
             dir_direct_files[dirpath_p] = direct_files
 
-        # 单遍自底向上计算文件夹指纹（O(N)，避免对深目录反复 rglob）。
+        # 单遍自底向上计算文件夹指纹与逻辑大小（O(N)，避免对深目录反复 rglob）。
         dir_fp: dict[Path, str] = {}
+        dir_logical_bytes: dict[Path, int] = {}
         for d in reversed(visited_dirs):
             entries = [f"F:{fname}:{fsize}" for fname, fsize in sorted(dir_direct_files[d])]
+            total_bytes = sum(fsize for _, fsize in dir_direct_files[d])
             for child in sorted(dir_children[d], key=lambda p: p.name):
                 cfp = dir_fp.get(child, "")
                 if cfp:
                     entries.append(f"D:{child.name}:{cfp}")
+                total_bytes += dir_logical_bytes.get(child, 0)
+            dir_logical_bytes[d] = total_bytes
+            dir_sizes_by_norm[norm_path(d)] = total_bytes
             if entries:
                 fp_val = hashlib.md5("\n".join(entries).encode("utf-8", "replace")).hexdigest()
                 dir_fp[d] = fp_val
@@ -374,6 +443,28 @@ def scan(roots: list[Path], rules: dict) -> dict:
                     seen_folders.setdefault(fp_val, []).append(d)
             else:
                 dir_fp[d] = ""
+
+        # 顶层神秘大目录（UUID / 随机串命名且达到阈值）尝试归属推断，推断不出标「归属不明」
+        for d in visited_dirs:
+            if d.parent != root:
+                continue
+            d_norm = norm_path(d)
+            if d_norm in portable_dirs_map or d_norm in project_dirs_norms:
+                continue
+            if not is_mystery_dir_name(d.name):
+                continue
+            d_bytes = dir_logical_bytes.get(d, 0)
+            if d_bytes < mystery_min_bytes:
+                continue
+            owner, evidence = infer_mystery_dir_owner(d, rules)
+            mystery_dirs.append({
+                "path": str(d),
+                "name": d.name,
+                "size": d_bytes,
+                "attribution": owner or "归属不明",
+                "evidence": evidence,
+                "inferred": bool(owner),
+            })
 
     # 先找出所有同名且内容清单相同的重复组，再去掉父目录已重复时的嵌套子目录。
     dup_groups: list[list[Path]] = []
@@ -405,6 +496,17 @@ def scan(roots: list[Path], rules: dict) -> dict:
                              "size": 0, "group_id": gid, "group_size": len(folders),
                              "mtime": mtime})
 
+    # 整理便携软件目录列表并去掉嵌套子目录重复项
+    portable_dirs: list[dict] = []
+    portable_norms_all = set(portable_dirs_map.keys())
+    for p_norm, p_rec in portable_dirs_map.items():
+        if any(norm_path(anc) in portable_norms_all for anc in Path(p_rec["path"]).parents):
+            continue
+        p_rec["size"] = dir_sizes_by_norm.get(p_norm, 0)
+        portable_dirs.append(p_rec)
+    portable_dirs.sort(key=lambda x: (-x.get("size", 0), x["path"]))
+    mystery_dirs.sort(key=lambda x: (-x.get("size", 0), x["path"]))
+
     seen_candidate_sizes: dict[str, int] = {}
     for f in findings:
         if f["category"] == "organize":
@@ -415,8 +517,27 @@ def scan(roots: list[Path], rules: dict) -> dict:
     by_cat: dict[str, int] = {}
     for f in findings:
         by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
-    return {"roots": [str(r) for r in roots], "total_candidate_bytes": total,
-            "by_category": by_cat, "findings": findings}
+
+    triage_input = {
+        "findings": findings,
+        "portable_dirs": portable_dirs,
+        "mystery_dirs": mystery_dirs,
+        "project_dirs": [str(p) for p in sorted(project_dirs_norms)],
+        "dir_sizes": dir_sizes_by_norm,
+        "denied": denied,
+    }
+    triage_data = build_triage(triage_input, rules)
+    return {
+        "roots": [str(r) for r in roots],
+        "total_candidate_bytes": total,
+        "by_category": by_cat,
+        "findings": findings,
+        "denied": denied,
+        "portable_dirs": portable_dirs,
+        "mystery_dirs": mystery_dirs,
+        "top5": triage_data["top5"],
+        "triage": triage_data,
+    }
 
 
 def _latest_log(log_dir: Path) -> Path | None:
@@ -440,9 +561,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     for cat, n in result["by_category"].items():
         label = rules["categories"].get(cat, {}).get("label", cat)
         print(f"  {label}（{cat}）：{n} 项")
-    for f in result["findings"]:
-        extra = f" → 建议收到 {f['proposed_dest']}" if f.get("proposed_dest") else ""
-        print(f"  [{f['category']}] {f['path']} — {f['reason']}{extra}")
+    print(format_triage_cli(result, rules))
     if args.report:
         with open(args.report, "w", encoding="utf-8") as fh:
             json.dump(result, fh, ensure_ascii=False, indent=2)
@@ -483,7 +602,7 @@ def _cmd_clean(args: argparse.Namespace) -> int:
 
     from confirm_ui import confirm_plan_dialog, show_result_dialog
 
-    selected = confirm_plan_dialog(plan, dup_groups, result["roots"])
+    selected = confirm_plan_dialog(plan, dup_groups, result["roots"], scan_result=result)
     if not selected:
         print("已取消，没有删除或移动任何文件。")
         return 0

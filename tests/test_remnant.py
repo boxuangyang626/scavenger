@@ -319,7 +319,7 @@ def test_cli_remnant_guardrails_and_readonly():
         assert r.returncode == 0, r.stderr
         assert report_path.exists()
         data = json.loads(report_path.read_text(encoding="utf-8"))
-        assert data["version"] == "0.7.0"
+        assert data["version"] == actions.VERSION
         assert data["mode"] == "remnant_scan_readonly"
         assert data["terms"] == [kw]
         assert any(f["category"] == "filesystem" and kw in f["path"].lower() for f in data["findings"]), data
@@ -330,7 +330,7 @@ def test_cli_remnant_guardrails_and_readonly():
 
 def test_ui_symbol_exists():
     assert hasattr(confirm_ui, "show_remnant_report_dialog")
-    assert confirm_ui.VERSION == actions.VERSION == "0.7.0"
+    assert confirm_ui.VERSION == actions.VERSION
     print("test_ui_symbol_exists 通过！")
 
 

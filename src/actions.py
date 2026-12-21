@@ -1,4 +1,4 @@
-"""Scavenger v0.7.0 执行模块：进 Windows 回收站、安全移动（防重名）、操作日志与撤销。
+"""Scavenger v0.8.0 执行模块：进 Windows 回收站、安全移动（防重名）、操作日志与撤销。
 
 安全铁律：
   * 绝不调用 os.remove / os.unlink / shutil.rmtree 永久删除任何文件。
@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 # Windows SHFileOperationW 常量
 FO_DELETE = 3
@@ -266,6 +266,15 @@ def execute_plan(
                 "action": action, "category": cat, "src": str(src), "dest": dest_str,
                 "size": size, "status": "dry_run",
                 "message": "演练模式：将移入回收站" if action == "recycle" else f"演练模式：将移到 {dest_str}",
+            })
+            continue
+
+        if action == "none" or item.get("light") == "red":
+            summary["skipped"] += 1
+            operations.append({
+                "action": "none", "category": cat, "src": str(src), "dest": "",
+                "size": size, "status": "skipped",
+                "message": "红灯保护项，禁止自动删除，请按正规步骤卸载",
             })
             continue
 
